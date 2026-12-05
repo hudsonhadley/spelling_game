@@ -1,6 +1,6 @@
 """Routes that render the site's main HTML pages."""
 
-from flask import render_template
+from flask import render_template, url_for
 
 from spelling_game.db import game_database
 from spelling_game.routes import core_bp
@@ -26,11 +26,30 @@ def words():
     """Word list management. Admins only."""
     with game_database() as db:
         rows = db.execute("""
-            SELECT spelling AS word, difficulty
+            SELECT
+                id,
+                spelling AS word,
+                difficulty,
+                recording_audio IS NOT NULL AS has_recording
             FROM words
             ORDER BY id
         """).fetchall()
 
-    built_in_words = [dict(row) for row in rows]
-    
-    return render_template("words.html", built_in_words=built_in_words)
+    built_in_words = [
+        {
+            "id": row["id"],
+            "word": row["word"],
+            "difficulty": row["difficulty"],
+            "has_recording": bool(row["has_recording"]),
+            "audio_url": url_for(
+                "api.word_audio",
+                word_id=row["id"],
+            ),
+        }
+        for row in rows
+    ]
+
+    return render_template(
+        "words.html",
+        built_in_words=built_in_words,
+    )

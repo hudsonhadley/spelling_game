@@ -1,9 +1,11 @@
 import * as library from "./word-library.js";
 
 interface LibraryWord {
+  id: number;
   word: string;
   difficulty: "easy" | "medium" | "hard";
-  audio?: string;
+  has_recording: boolean;
+  audio_url: string;
 }
 
 interface SaveResponse {
@@ -55,6 +57,42 @@ function errorMessage(error: unknown): string {
     : "Something went wrong.";
 }
 
+let activeAudio: HTMLAudioElement | null = null;
+
+function playAudio(url: string): Promise<void> {
+  if (activeAudio) {
+    return Promise.reject(
+      new Error("Wait for the current recording to finish."),
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    const audio = new Audio(url);
+    activeAudio = audio;
+
+    function cleanup(): void {
+      audio.onended = null;
+      audio.onerror = null;
+      activeAudio = null;
+    }
+
+    audio.onended = () => {
+      cleanup();
+      resolve();
+    };
+
+    audio.onerror = () => {
+      cleanup();
+      reject(new Error("The pronunciation could not be loaded."));
+    };
+
+    audio.play().catch(() => {
+      cleanup();
+      reject(new Error("The pronunciation could not be played."));
+    });
+  });
+}
+
 function render(): void {
   const admin = library.isAdmin();
 
@@ -64,7 +102,7 @@ function render(): void {
 
   if (!admin) return;
 
-  const words = library.words(builtInWords).filter(
+  const words = builtInWords.filter(
     item => filter.value === "all" || item.difficulty === filter.value,
   );
 
@@ -82,9 +120,7 @@ function render(): void {
 
     button.type = "button";
     button.className = "btn btn-outline-success btn-sm";
-    button.textContent = item.audio
-      ? "Play recording"
-      : "Play pronunciation";
+    button.textContent = item.has_recording ? "Play recording" : "Play pronunciation";
     button.setAttribute(
       "aria-label",
       `Play pronunciation of ${item.word}`,
@@ -95,7 +131,7 @@ function render(): void {
       status.textContent = `Playing ${item.word}...`;
 
       try {
-        await library.play(item);
+        await playAudio(item.audio_url);
         status.textContent = "Playback finished.";
       } catch (error) {
         status.textContent = errorMessage(error);
