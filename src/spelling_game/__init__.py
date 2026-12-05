@@ -31,4 +31,9 @@ def create_app(config: Any = None):
 
     register_blueprints(flask_app)
 
+    from .db import init_game_database
+
+    with flask_app.app_context():
+        init_game_database()
+
     return flask_app
