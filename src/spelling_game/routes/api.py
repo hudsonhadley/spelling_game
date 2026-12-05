@@ -275,3 +275,48 @@ def add_word():
         difficulty=difficulty,
         pronunciation_source="api" if has_api_audio else "upload",
     ), 201
+
+@api_bp.get("/words/<int:word_id>/audio")
+@api_login_required
+def word_audio(word_id: int):
+    with game_database() as db:
+        word = db.execute(
+            """
+            SELECT spelling, recording_audio, recording_mimetype
+            FROM words
+            WHERE id = ?
+            """,
+            (word_id,),
+        ).fetchone()
+
+    if word is None:
+        return _error("Unknown word.", 404)
+
+    # Prefer the recording stored in SQLite.
+    if word["recording_audio"] is not None:
+        return Response(
+            word["recording_audio"],
+            mimetype=word["recording_mimetype"] or "application/octet-stream",
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    # Otherwise use Merriam-Webster pronunciation.
+    try:
+        entry = dictionary.lookup(word["spelling"])
+
+        if not entry["audio"]:
+            return _error("No pronunciation is available.", 404)
+
+        audio = dictionary.fetch_audio(entry["audio"])
+
+    except dictionary.WordNotFound:
+        return _error("No pronunciation is available.", 404)
+
+    except dictionary.DictionaryError as error:
+        return _dictionary_failure(error)
+
+    return Response(
+        audio,
+        mimetype="audio/mpeg",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
