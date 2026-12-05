@@ -20,7 +20,7 @@
         <form id="word-form" class="row g-3">
           <div class="col-md-6"><label for="word" class="form-label">Word</label><input id="word" class="form-control" maxlength="60" placeholder="For example, butterfly" required></div>
           <div class="col-md-6"><label for="difficulty" class="form-label">Difficulty</label><select id="difficulty" class="form-select"><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></div>
-          <div class="col-12"><label for="sound" class="form-label">Pronunciation recording</label><input id="sound" class="form-control" type="file" accept="audio/*" aria-describedby="sound-help" required><div id="sound-help" class="form-text">Choose an audio file (such as MP3 or WAV), up to 1 MB. The recording will play during practice.</div></div>
+          <div class="col-12"><label for="sound" class="form-label">Pronunciation recording</label><input id="sound" class="form-control" type="file" accept="audio/*" aria-describedby="sound-help" required><div id="sound-help" class="form-text">Choose an audio file (such as MP3 or WAV), up to 1 MB. The recording can be played from this library. Added words are saved only in this browser and are not yet included in gameplay.</div></div>
           <div class="col-12"><button id="save-word" class="btn btn-success" type="submit">Add word and sound</button></div>
         </form>
       </div></section>
@@ -32,7 +32,11 @@
     <p id="status" class="mt-3" role="status" aria-live="polite"></p>
     <noscript><p class="alert alert-warning">Enable JavaScript to manage words and play recordings.</p></noscript>
   </main>
-  <script>
+  <script type="module">
+    import * as Spelling from "{{ url_for('static', filename='dist/word-library.js') }}";
+
+    const builtInWords = {{ built_in_words | tojson }};
+
     const status = document.getElementById('status');
     function render() {
       const admin = Spelling.isAdmin();
@@ -42,7 +46,7 @@
       body.replaceChildren();
       if (!admin) return;
       const filter = document.getElementById('filter').value;
-      Spelling.words().filter(item => filter === 'all' || item.difficulty === filter).forEach(item => {
+      Spelling.words(builtInWords).filter(item => filter === 'all' || item.difficulty === filter).forEach(item => {
         const row = document.createElement('tr');
         for (const text of [item.word, item.difficulty]) {
           const cell = document.createElement('td');
@@ -73,7 +77,7 @@
       const difficulty = document.getElementById('difficulty').value;
       const file = document.getElementById('sound').files[0];
       if (!/^[a-z]+(?:[-'][a-z]+)*$/.test(word)) { status.textContent = 'Enter a word using English letters, with optional hyphens or apostrophes.'; return; }
-      if (Spelling.words().some(item => item.word === word)) { status.textContent = 'That word is already in the library.'; return; }
+      if (Spelling.words(builtInWords).some(item => item.word === word)) { status.textContent = 'That word is already in the library.'; return; }
       if (!file || !file.type.startsWith('audio/') || file.size > 1024 * 1024 || file.size === 0) { status.textContent = 'Choose a nonempty audio file up to 1 MB.'; return; }
       const button = document.getElementById('save-word');
       button.disabled = true;
