@@ -46,7 +46,7 @@ class AddWordForm(FlaskForm):
         "Definition",
         filters=[lambda value: value.strip() if value else value],
         validators=[
-            InputRequired(message="Enter a definition."),
+            Optional(),
             Length(min=1, max=1000),
         ],
     )

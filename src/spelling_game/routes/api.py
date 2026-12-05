@@ -15,6 +15,9 @@ Game flow:
 import random
 import sqlite3
 
+from typing import cast
+from werkzeug.datastructures import FileStorage
+
 from functools import wraps
 
 from flask import Response, jsonify, request, url_for
@@ -187,10 +190,10 @@ def add_word():
         ), 400
 
     # The form filters already normalize these values.
-    spelling = form.word.data
-    difficulty = form.difficulty.data
-    definition = form.definition.data
-    recording = form.sound.data
+    spelling = cast(str, form.word.data)
+    difficulty = cast(str, form.difficulty.data)
+    definition = cast(str, form.definition.data)
+    recording = cast(FileStorage | None, form.sound.data)
 
     with game_database() as db:
         existing = db.execute(
@@ -203,25 +206,41 @@ def add_word():
 
     try:
         entry = dictionary.lookup(spelling)
-        has_api_audio = bool(entry["audio"])
     except dictionary.WordNotFound:
-        has_api_audio = False
+        entry = {"definitions": [], "audio": None}
     except dictionary.DictionaryError as error:
         return _dictionary_failure(error)
 
-    if not has_api_audio and not recording:
+    has_api_audio = bool(entry["audio"])
+
+    definition = definition or next(
+        (
+            text.strip()
+            for text in entry["definitions"] if isinstance(text, str) and text.strip()
+        ),
+        ""
+    )
+
+    definition_required = not definition
+    recording_required = not has_api_audio and not recording
+
+    if definition_required or recording_required:
         return jsonify(
-            error=(
-                "No API pronunciation is available. "
-                "Please upload a recording."
-            ),
-            recording_required=True,
+            error="Please provide the missing word details.",
+            definition_required=definition_required,
+            recording_required=recording_required
         ), 422
 
     audio = None
     mimetype = None
 
     if not has_api_audio:
+        if recording is None or not recording.filename:
+            return jsonify(
+                error="Please upload a pronounciation recording.",
+                recording_required=True
+            ), 422
+        
         recording.stream.seek(0)
         audio = recording.stream.read()
 
