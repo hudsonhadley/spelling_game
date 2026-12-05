@@ -4,6 +4,7 @@
 // URL (both from Merriam-Webster), never the spelling. Guesses are checked by
 // POSTing them to the server, which reveals the word only when the guess is
 // correct or the player asks to see it.
+import * as storage from "./storage.js";
 
 const ROUND_LENGTH = 8;
 const DIFFICULTIES = ["easy", "medium", "hard"];
@@ -25,12 +26,6 @@ interface RoundOver {
 interface AnswerResult {
   correct: boolean;
   word: string | null;
-}
-
-// Provided by the shared static/js/spelling.js (home-page stats). Optional here.
-interface SpellingLib {
-  stats(): { rounds: number; correct: number; total: number };
-  save(key: string, value: unknown): void;
 }
 
 class ApiError extends Error {
@@ -237,21 +232,12 @@ function finishWord(): void {
 }
 
 function saveStats(): void {
-  const library = (globalThis as { Spelling?: SpellingLib }).Spelling;
-  try {
-    if (!library) {
-      throw new Error("stats library not loaded");
-    }
-    const stats = library.stats();
-    stats.rounds += 1;
-    stats.correct += score;
-    stats.total += askedIds.length;
-    library.save("spelling.stats", stats);
-    els.audioStatus.textContent = "Round saved! See your stats on the home page.";
-  } catch {
-    els.audioStatus.textContent =
-      "Practice finished, but browser storage was unavailable. Stats could not be saved.";
-  }
+  const stats = storage.stats();
+  stats.rounds += 1;
+  stats.correct += score;
+  stats.total += askedIds.length;
+  storage.save("spelling.stats", stats);
+  els.audioStatus.textContent = "Round saved! See your stats on the home page.";
 }
 
 function finishRound(): void {

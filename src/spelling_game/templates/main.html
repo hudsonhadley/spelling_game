@@ -41,8 +41,9 @@
     </aside>
     <noscript><p class="alert alert-warning">Enable JavaScript to load stats and preview admin tools.</p></noscript>
   </main>
-  <script type="module" src="{{ url_for('static', filename='dist/game.js') }}"></script>
-  <script>
+  <script type="module">
+    import * as Spelling from "{{ url_for('static', filename='dist/storage.js') }}";
+
     function refresh() {
       const stats = Spelling.stats();
       for (const key of ['rounds', 'total', 'correct']) document.getElementById(key).textContent = stats[key];
