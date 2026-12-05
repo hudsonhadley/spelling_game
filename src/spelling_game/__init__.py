@@ -22,6 +22,9 @@ def create_app(config: Any = None):
         config = get_config()
     flask_app.config.from_object(config)
 
+    if flask_app.config.get("MAX_CONTENT_LENGTH") is None:
+        flask_app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
+
     # Rejects POST/PUT/PATCH/DELETE requests that lack a valid CSRF token.
     # Forms must include {{ csrf_token() }}; fetch() calls must send it in an
     # "X-CSRFToken" header.

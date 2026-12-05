@@ -37,7 +37,8 @@ def init_game_database():
                 difficulty TEXT NOT NULL
                     CHECK (difficulty in ('easy', 'medium', 'hard')),
                 definition TEXT,
-                recording_path TEXT
+                recording_audio BLOB,
+                recording_mimetype TEXT
             )
         """)
 

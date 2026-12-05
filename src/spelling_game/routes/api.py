@@ -13,6 +13,8 @@ Game flow:
 """
 
 import random
+import sqlite3
+
 from functools import wraps
 
 from flask import Response, jsonify, request, url_for
@@ -20,6 +22,9 @@ from flask import Response, jsonify, request, url_for
 from spelling_game import dictionary, word_bank
 from spelling_game.routes import api_bp
 from spelling_game.routes.auth import get_current_user
+from spelling_game.db import game_database
+from spelling_game.routes.auth import ADMIN
+from spelling_game.forms import AddWordForm
 
 MAX_ANSWER_LENGTH = 100
 LOOKUP_ATTEMPTS = 5  # words to try if the dictionary has no entry for some
@@ -160,3 +165,94 @@ def game_reveal():
     if error:
         return error
     return jsonify(word=word.text)
+
+
+@api_bp.post("/words")
+@api_login_required
+def add_word():
+    user = get_current_user()
+
+    if user is None:
+        return _error("Please log in to continue.", 401)
+
+    if user["role"] != ADMIN:
+        return _error("Admin access required.", 403)
+
+    form = AddWordForm()
+
+    if not form.validate_on_submit():
+        return jsonify(
+            error="Please check the submitted fields.",
+            errors=form.errors,
+        ), 400
+
+    # The form filters already normalize these values.
+    spelling = form.word.data
+    difficulty = form.difficulty.data
+    definition = form.definition.data
+    recording = form.sound.data
+
+    with game_database() as db:
+        existing = db.execute(
+            "SELECT id FROM words WHERE spelling = ?",
+            (spelling,),
+        ).fetchone()
+
+    if existing:
+        return _error("That word is already in the library.", 409)
+
+    try:
+        entry = dictionary.lookup(spelling)
+        has_api_audio = bool(entry["audio"])
+    except dictionary.WordNotFound:
+        has_api_audio = False
+    except dictionary.DictionaryError as error:
+        return _dictionary_failure(error)
+
+    if not has_api_audio and not recording:
+        return jsonify(
+            error=(
+                "No API pronunciation is available. "
+                "Please upload a recording."
+            ),
+            recording_required=True,
+        ), 422
+
+    audio = None
+    mimetype = None
+
+    if not has_api_audio:
+        recording.stream.seek(0)
+        audio = recording.stream.read()
+
+        extension = recording.filename.rsplit(".", 1)[-1].lower()
+        mimetype = {
+            "mp3": "audio/mpeg",
+            "wav": "audio/wav",
+            "ogg": "audio/ogg",
+        }[extension]
+
+    try:
+        with game_database() as db:
+            cursor = db.execute(
+                """
+                INSERT INTO words (
+                    spelling, difficulty, definition,
+                    recording_audio, recording_mimetype
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (spelling, difficulty, definition, audio, mimetype),
+            )
+            word_id = cursor.lastrowid
+
+    except sqlite3.IntegrityError:
+        return _error("That word is already in the library.", 409)
+
+
+    return jsonify(
+        id=word_id,
+        word=spelling,
+        difficulty=difficulty,
+        pronunciation_source="api" if has_api_audio else "upload",
+    ), 201

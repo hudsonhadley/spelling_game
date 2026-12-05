@@ -1,5 +1,5 @@
 """Account form exports."""
 
-from .forms import LoginForm, SignupForm
+from .forms import AddWordForm, LoginForm, SignupForm
 
-__all__ = ["LoginForm", "SignupForm"]
+__all__ = ["AddWordForm", "LoginForm", "SignupForm"]
