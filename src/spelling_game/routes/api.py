@@ -13,6 +13,7 @@ Game flow:
 """
 
 import random
+import re
 import sqlite3
 
 from typing import cast
@@ -70,7 +71,13 @@ def _json_word_id():
     word_id = data.get("id")
     if not isinstance(word_id, int) or isinstance(word_id, bool):
         return None, data, _error("Expected an integer 'id'.", 400)
-    word = word_bank.get_word(word_id)
+    
+    with game_database() as db:
+        word = db.execute(
+            "SELECT id, spelling FROM words WHERE id = ?",
+            (word_id,),
+        ).fetchone()
+
     if word is None:
         return None, data, _error("Unknown word.", 404)
     return word, data, None
@@ -88,55 +95,115 @@ def game_word():
     if difficulty not in word_bank.DIFFICULTIES:
         return _error("Unknown difficulty.", 400)
 
-    pool = word_bank.ids_for(difficulty)
+    with game_database() as db:
+        pool = db.execute(
+            """
+            SELECT
+                id,
+                spelling,
+                definition,
+                recording_audio IS NOT NULL AS has_recording
+            FROM words
+            WHERE difficulty = ?
+            ORDER BY id
+            """,
+            (difficulty,),
+        ).fetchall()
+        
     excluded = _parse_ids(request.args.get("exclude", ""))
-    candidates = [i for i in pool if i not in excluded]
+    candidates = [word for word in pool if word["id"] not in excluded]
+
     if not candidates:
         return jsonify(done=True, available=len(pool))
+    
     random.shuffle(candidates)
 
-    for word_id in candidates[:LOOKUP_ATTEMPTS]:
-        word = word_bank.WORDS[word_id]
-        try:
-            entry = dictionary.lookup(word.text)
-        except dictionary.WordNotFound:
+    for word in candidates[:LOOKUP_ATTEMPTS]:
+        spelling = word["spelling"]
+        saved_definition = (word["definition"] or "").strip()
+        has_recording = bool(word["has_recording"])
+
+        entry = {
+            "definitions": [],
+            "part_of_speech": None,
+            "audio": None
+        }
+
+        if not saved_definition or not has_recording:
+            try:
+                entry = dictionary.lookup(spelling)
+            except dictionary.WordNotFound:
+                pass
+            except dictionary.DictionaryError as error:
+                return _dictionary_failure(error)
+
+        raw_definitions = entry.get("definitions")
+
+        api_definitions = (
+            [
+                text.strip()
+                for text in raw_definitions
+                if isinstance(text, str) and text.strip()
+            ]
+            if isinstance(raw_definitions, list)
+            else []
+        )
+
+        definitions = (
+            [saved_definition]
+            if saved_definition
+            else api_definitions
+        )
+
+        audio_name = entry.get("audio")
+        has_api_audio = isinstance(audio_name, str) and bool(audio_name.strip())
+
+        part_of_speech = entry.get("part_of_speech")
+        if not isinstance(part_of_speech, str):
+            part_of_speech = None
+
+        if not definitions:
             continue
-        except dictionary.DictionaryError as error:
-            return _dictionary_failure(error)
+
+        definitions = [
+            re.sub(
+                rf"\b{re.escape(spelling)}\w*",
+                "_____",
+                text,
+                flags=re.IGNORECASE,
+
+            ) for text in definitions
+        ]
+
+        has_audio = has_recording or has_api_audio
 
         return jsonify(
-            id=word_id,
+            id=word["id"],
             difficulty=difficulty,
             available=len(pool),
-            length=len(word.text),
-            definitions=entry["definitions"],
-            part_of_speech=entry["part_of_speech"],
-            audio_url=url_for("api.game_audio", word_id=word_id) if entry["audio"] else None,
+            length=len(spelling),
+            definitions=definitions,
+            part_of_speech=part_of_speech,
+            audio_url=(
+                url_for("api.word_audio", word_id=word["id"])
+                if has_audio
+                else None
+            ),
         )
 
     if len(candidates) <= LOOKUP_ATTEMPTS:
-        # Every remaining word was tried and none has a dictionary entry.
         return jsonify(done=True, available=len(pool))
-    return _error("Could not find a usable dictionary entry. Please try again.", 502)
+
+    return _error(
+        "Could not find a usable definition. Please try again.",
+        502,
+    )
 
 
 @api_bp.get("/game/audio/<int:word_id>")
 @api_login_required
 def game_audio(word_id: int):
-    word = word_bank.get_word(word_id)
-    if word is None:
-        return _error("Unknown word.", 404)
-    try:
-        entry = dictionary.lookup(word.text)
-        if not entry["audio"]:
-            return _error("No audio for this word.", 404)
-        audio = dictionary.fetch_audio(entry["audio"])
-    except dictionary.WordNotFound:
-        return _error("No audio for this word.", 404)
-    except dictionary.DictionaryError as error:
-        return _dictionary_failure(error)
-
-    return Response(audio, mimetype="audio/mpeg", headers={"Cache-Control": "private, max-age=86400"})
+    return word_audio(word_id)
 
 
 @api_bp.post("/game/answer")
@@ -148,16 +215,32 @@ def game_answer():
     be retried without giving the spelling away.
     """
     word, data, error = _json_word_id()
-    if error:
+
+    if error is not None:
         return error
+
+    if word is None or not isinstance(data, dict):
+        return _error("Invalid word request.", 400)
+
     answer = data.get("answer")
+
     if not isinstance(answer, str):
         return _error("Expected a string 'answer'.", 400)
+
     if len(answer) > MAX_ANSWER_LENGTH:
         return _error("Answer is too long.", 400)
 
-    correct = answer.strip().lower() == word.text.lower()
-    return jsonify(correct=correct, word=word.text if correct else None)
+    spelling = word["spelling"]
+
+    if not isinstance(spelling, str) or not spelling:
+        return _error("The word has invalid spelling data.", 500)
+
+    correct = answer.strip().lower() == spelling.lower()
+
+    return jsonify(
+        correct=correct,
+        word=spelling if correct else None,
+    )
 
 
 @api_bp.post("/game/reveal")
@@ -165,9 +248,14 @@ def game_answer():
 def game_reveal():
     """Body: {"id": int} -> {"word": str}. For the "Show answer" button."""
     word, _, error = _json_word_id()
-    if error:
+
+    if error is not None:
         return error
-    return jsonify(word=word.text)
+
+    if word is None:
+        return _error("Unknown word.", 404)
+
+    return jsonify(word=word["spelling"])
 
 
 @api_bp.post("/words")
