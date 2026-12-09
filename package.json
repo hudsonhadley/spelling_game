@@ -1,9 +1,11 @@
 {
   "name": "spelling-game-client",
   "private": true,
+  "type": "module",
   "description": "TypeScript build for the spelling game front end",
   "scripts": {
     "build": "tsc",
+    "test": "npm run build && node --test tests/*.test.mjs",
     "watch": "tsc --watch"
   },
   "devDependencies": {

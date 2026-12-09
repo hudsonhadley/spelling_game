@@ -5,6 +5,7 @@
 // POSTing them to the server, which reveals the word only when the guess is
 // correct or the player asks to see it.
 import * as storage from "./storage.js";
+import { PracticeRound } from "./practice-round.js";
 
 const ROUND_LENGTH = 8;
 const DIFFICULTIES = ["easy", "medium", "hard"];
@@ -46,6 +47,7 @@ const els = {
   error: byId<HTMLDivElement>("game-error"),
   round: byId<HTMLSpanElement>("round"),
   score: byId<HTMLElement>("score"),
+  total: byId<HTMLElement>("word-total"),
   title: byId<HTMLElement>("game-title"),
   playButton: byId<HTMLButtonElement>("play-word"),
   audio: byId<HTMLAudioElement>("word-audio"),
@@ -60,6 +62,9 @@ const els = {
   feedback: byId<HTMLElement>("feedback"),
   revealButton: byId<HTMLButtonElement>("reveal-word"),
   nextButton: byId<HTMLButtonElement>("next-word"),
+  review: byId<HTMLElement>("round-review"),
+  reviewMessage: byId<HTMLElement>("review-message"),
+  missedWords: byId<HTMLUListElement>("missed-words"),
 };
 
 const csrfToken =
@@ -69,11 +74,10 @@ const requested = new URLSearchParams(window.location.search).get("difficulty") 
 const difficulty = DIFFICULTIES.includes(requested) ? requested : "easy";
 
 // ---- game state ----------------------------------------------------------
-let askedIds: number[] = [];
-let roundTotal = ROUND_LENGTH;
-let score = 0;
+const round = new PracticeRound<WordPrompt>(ROUND_LENGTH);
 let current: WordPrompt | null = null;
-let resolved = false; // this word is finished (answered correctly or revealed)
+let reviewing = false;
+let resolved = false; // this turn is finished; a missed word still needs a later retry
 let complete = false; // the round is over
 let busy = false;
 
@@ -143,7 +147,11 @@ function clearFeedback(): void {
 }
 
 function updateRoundLabel(): void {
-  els.round.textContent = `${difficulty} - Word ${askedIds.length} of ${roundTotal}`;
+  els.round.textContent = reviewing
+    ? `${difficulty} - Review word`
+    : `${difficulty} - Word ${round.askedIds.length} of ${round.total}`;
+  els.score.textContent = String(round.score);
+  els.total.textContent = String(round.total);
 }
 
 function stopAudio(): void {
@@ -185,8 +193,9 @@ async function playWord(): Promise<void> {
   }
 }
 
-function renderPrompt(prompt: WordPrompt): void {
+function renderPrompt(prompt: WordPrompt, isReview = false): void {
   current = prompt;
+  reviewing = isReview;
   resolved = false;
 
   updateRoundLabel();
@@ -217,7 +226,7 @@ function renderPrompt(prompt: WordPrompt): void {
   els.checkButton.disabled = false;
   els.revealButton.disabled = false;
   els.nextButton.disabled = true;
-  els.nextButton.textContent = askedIds.length >= roundTotal ? "See results" : "Next word";
+  els.nextButton.textContent = "Next word";
   clearFeedback();
   (prompt.audio_url ? els.playButton : els.answer).focus();
 }
@@ -228,25 +237,36 @@ function finishWord(): void {
   els.checkButton.disabled = true;
   els.revealButton.disabled = true;
   els.nextButton.disabled = false;
+  els.nextButton.textContent = round.complete ? "See results" : "Next word";
+  updateRoundLabel();
   els.nextButton.focus();
 }
 
 function saveStats(): void {
   const stats = storage.stats();
   stats.rounds += 1;
-  stats.correct += score;
-  stats.total += askedIds.length;
-  storage.save("spelling.stats", stats);
-  els.audioStatus.textContent = "Round saved! See your stats on the home page.";
+  stats.correct += round.score;
+  stats.total += round.askedIds.length;
+  try {
+    storage.save("spelling.stats", stats);
+    els.audioStatus.textContent = "Round saved! See your stats on the home page.";
+  } catch {
+    els.audioStatus.textContent = "Practice complete! Browser storage is unavailable, so your stats could not be saved.";
+  }
 }
 
 function finishRound(): void {
+  if (complete || !round.complete) {
+    return;
+  }
   complete = true;
   stopAudio();
+  updateRoundLabel();
   els.title.textContent = "Practice complete!";
+  els.round.textContent = `${difficulty} - Set complete`;
   els.definitionBox.hidden = true;
   showFeedback(
-    `You spelled ${score} of ${askedIds.length} words correctly. Play again to keep practicing.`,
+    `You spelled all ${round.total} words correctly! Every word in this set is now mastered.`,
     "success",
   );
   els.nextButton.textContent = "Play again";
@@ -255,6 +275,20 @@ function finishRound(): void {
   els.answer.disabled = true;
   els.checkButton.disabled = true;
   els.revealButton.disabled = true;
+  const missedWords = round.missedWords;
+  els.missedWords.replaceChildren(
+    ...missedWords.map((word) => {
+      const item = document.createElement("li");
+      item.className = "list-group-item";
+      item.textContent = word;
+      return item;
+    }),
+  );
+  els.reviewMessage.textContent = missedWords.length
+    ? "You missed or revealed these words, then spelled each one correctly on a later turn."
+    : "You spelled every word correctly on the first try!";
+  els.missedWords.hidden = missedWords.length === 0;
+  els.review.hidden = false;
   saveStats();
   els.nextButton.focus();
 }
@@ -268,19 +302,39 @@ async function loadNextWord(): Promise<void> {
   clearError();
   els.nextButton.disabled = true;
   try {
-    const params = new URLSearchParams({ difficulty, exclude: askedIds.join(",") });
+    const review = round.takeReview();
+    if (review) {
+      renderPrompt(review, true);
+      return;
+    }
+    if (!round.needsNewWord) {
+      finishRound();
+      return;
+    }
+
+    const params = new URLSearchParams({ difficulty, exclude: round.askedIds.join(",") });
     const next = await api<WordPrompt | RoundOver>(`/api/game/word?${params}`);
 
-    roundTotal = Math.min(ROUND_LENGTH, next.available);
+    round.setAvailable(next.available);
     if ("done" in next) {
-      if (askedIds.length === 0) {
+      round.endNewWords();
+      const remainingReview = round.takeReview();
+      if (remainingReview) {
+        renderPrompt(remainingReview, true);
+      } else if (round.askedIds.length === 0) {
+        complete = true;
+        updateRoundLabel();
+        els.round.textContent = `${difficulty} - No words`;
+        els.title.textContent = "No words available";
         els.audioStatus.textContent = "There are no words at this difficulty yet.";
+        els.nextButton.textContent = "Try again";
+        els.nextButton.disabled = false;
       } else {
         finishRound();
       }
       return;
     }
-    askedIds.push(next.id);
+    round.add(next);
     renderPrompt(next);
   } catch (error) {
     showError(errorMessage(error));
@@ -309,12 +363,17 @@ async function checkAnswer(event: SubmitEvent): Promise<void> {
   try {
     const result = await postJson<AnswerResult>("/api/game/answer", { id: current.id, answer: typed });
     if (result.correct) {
-      score += 1;
-      els.score.textContent = String(score);
-      showFeedback("Correct! Great spelling.", "success");
+      round.recordAttempt(current, true, result.word);
+      showFeedback(
+        round.hasPendingReview(current.id)
+          ? "Correct! This word will still come back later because you missed it on this turn."
+          : "Correct! You have mastered this word.",
+        "success",
+      );
       finishWord();
     } else {
-      showFeedback("Almost! Listen again and give it another try.", "warning");
+      round.recordAttempt(current, false);
+      showFeedback("Not quite. Listen again and keep trying, or show the answer. This word will still come back later, even if you get it right now.", "warning");
       els.checkButton.disabled = false;
       els.answer.focus();
       els.answer.select();
@@ -328,14 +387,15 @@ async function checkAnswer(event: SubmitEvent): Promise<void> {
 }
 
 async function revealWord(): Promise<void> {
-  if (resolved || !current || busy) {
+  if (!current || busy || els.revealButton.disabled) {
     return;
   }
   busy = true;
   clearError();
   try {
     const result = await postJson<{ word: string }>("/api/game/reveal", { id: current.id });
-    showFeedback(`The spelling is "${result.word}". Try to remember it for next time!`, "info");
+    round.recordAttempt(current, false, result.word);
+    showFeedback(`The spelling is "${result.word}". It will come back later; spell it correctly to finish the set.`, "info");
     finishWord();
   } catch (error) {
     showError(errorMessage(error));
@@ -349,7 +409,7 @@ function onNext(): void {
     window.location.reload();
   } else if (resolved || current === null) {
     // current === null: the very first word failed to load, so retry it.
-    if (askedIds.length >= roundTotal && current !== null) {
+    if (round.complete) {
       finishRound();
     } else {
       void loadNextWord();

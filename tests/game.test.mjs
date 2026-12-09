@@ -1,0 +1,272 @@
+// Exercise the compiled game and real event handlers with browser/API substitutes.
+// Uses Node's test runner; no browser packages or extra dependencies are required.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+class Element extends EventTarget {
+  disabled = false;
+  hidden = false;
+  value = "";
+  textContent = "";
+  children = [];
+  focus() {}
+  select() {}
+  pause() {}
+  removeAttribute(name) { delete this[name]; }
+  replaceChildren(...children) { this.children = children; }
+}
+
+let scenario = 0;
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+async function startGame(t, { words = ["apple", "banana", "candle"], difficulty = "easy", usable = words.length, storageFails = false } = {}) {
+  const html = await readFile(new URL("../src/spelling_game/templates/game.html", import.meta.url), "utf8");
+  const elements = new Map();
+  for (const match of html.matchAll(/<[a-z][a-z0-9-]*\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
+    const element = new Element();
+    element.hidden = /\bhidden\b/.test(match[1]);
+    element.disabled = /\bdisabled\b/.test(match[1]);
+    elements.set(match[2], element);
+  }
+  const saved = new Map();
+  const calls = [];
+  const apiFailures = new Map();
+  let activeId = null;
+  const globals = {
+    document: {
+      getElementById: (id) => elements.get(id),
+      querySelector: () => ({ content: "test-csrf-token" }),
+      createElement: () => new Element(),
+    },
+    window: {
+      location: { search: `?difficulty=${difficulty}`, pathname: "/game", reload() {} },
+      addEventListener() {},
+    },
+    localStorage: {
+      getItem: (key) => saved.get(key) ?? null,
+      setItem(key, value) {
+        if (storageFails) throw new Error("Storage blocked");
+        saved.set(key, value);
+      },
+    },
+    fetch: async (url, init = {}) => {
+      calls.push({ url, init });
+      assert.equal(init.headers.get("X-CSRFToken"), "test-csrf-token");
+      const path = new URL(url, "http://localhost");
+      const failure = apiFailures.get(path.pathname);
+      if (failure) {
+        apiFailures.delete(path.pathname);
+        return Response.json({ error: "Temporary server error" }, { status: 502 });
+      }
+      if (path.pathname === "/api/game/word") {
+        assert.equal(path.searchParams.get("difficulty"), difficulty);
+        const excluded = new Set(path.searchParams.get("exclude").split(",").filter(Boolean).map(Number));
+        const id = words.findIndex((_, index) => index < usable && !excluded.has(index + 1)) + 1;
+        if (!id) return Response.json({ done: true, available: words.length });
+        activeId = id;
+        return Response.json({
+          id, available: words.length, length: words[id - 1].length,
+          definitions: [`Definition ${id}`], part_of_speech: "noun", audio_url: null,
+        });
+      }
+      const body = JSON.parse(init.body);
+      activeId = body.id;
+      const word = words[body.id - 1];
+      if (path.pathname === "/api/game/reveal") return Response.json({ word });
+      assert.equal(path.pathname, "/api/game/answer");
+      const correct = body.answer.trim().toLowerCase() === word.toLowerCase();
+      return Response.json({ correct, word: correct ? word : null });
+    },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else delete globalThis[name];
+    });
+  }
+  const gameUrl = new URL("../src/spelling_game/static/dist/game.js", import.meta.url);
+  gameUrl.searchParams.set("scenario", String(scenario++));
+  await import(gameUrl.href);
+  await settle();
+  return {
+    elements, saved, calls, apiFailures,
+    get activeId() { return activeId; },
+    async click(id) {
+      const element = elements.get(id);
+      assert.equal(element.disabled, false, `${id} should be enabled`);
+      element.dispatchEvent(new Event("click"));
+      await settle();
+    },
+    async answer(text) {
+      assert.equal(elements.get("answer").disabled, false);
+      elements.get("answer").value = text;
+      elements.get("spelling-form").dispatchEvent(new Event("submit", { cancelable: true }));
+      await settle();
+    },
+  };
+}
+
+for (const difficulty of ["easy", "medium", "hard"]) {
+  test(`${difficulty}: wrong and revealed words return, and results wait until all are correct`, async (t) => {
+    const game = await startGame(t, { difficulty });
+    const el = (id) => game.elements.get(id);
+    await game.answer("aple");
+    assert.equal(el("answer").disabled, false);
+    assert.equal(el("check-answer").disabled, false);
+    assert.equal(el("next-word").disabled, true);
+    await game.answer("appel");
+    await game.answer("apple"); // Correcting it now must not cancel the later review.
+    assert.match(el("feedback").textContent, /still come back/);
+    assert.equal(el("score").textContent, "0");
+    assert.equal(el("game-error").hidden, true);
+    assert.equal(el("round-review").hidden, true);
+    await game.click("next-word");
+    await game.click("reveal-word"); // Revealing alone also requires a later correct answer.
+    await game.click("next-word");
+    await game.answer("candle");
+    assert.equal(el("next-word").textContent, "Next word");
+    await game.click("next-word");
+    assert.match(el("round").textContent, /Review/);
+    assert.equal(el("answer").value, "");
+    await game.answer("APPLE");
+    assert.equal(game.activeId, 1);
+    await game.click("next-word");
+    await game.answer("bananna"); // A failed review must return again.
+    assert.equal(game.activeId, 2);
+    assert.equal(el("round-review").hidden, true);
+    await game.answer("banana"); // Fixing a review on this turn still leaves another review.
+    assert.equal(el("score").textContent, "2");
+    assert.equal(el("next-word").textContent, "Next word");
+    await game.click("next-word");
+    await game.answer("banana");
+    assert.equal(el("next-word").textContent, "See results");
+    await game.click("next-word");
+    assert.equal(el("game-title").textContent, "Practice complete!");
+    assert.equal(el("score").textContent, "3");
+    assert.equal(el("word-total").textContent, "3");
+    assert.equal(el("round-review").hidden, false);
+    assert.deepEqual(el("missed-words").children.map((item) => item.textContent), ["apple", "banana"]);
+    assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 3, total: 3 });
+    assert.equal(game.calls.filter(({ url }) => url.startsWith("/api/game/word?")).length, 3);
+  });
+}
+
+test("an eight-word set saves missed and revealed words for the end", async (t) => {
+  const words = ["apple", "banana", "candle", "dragon", "eagle", "forest", "garden", "honey"];
+  const game = await startGame(t, { words });
+  for (const [index, word] of words.entries()) {
+    assert.equal(game.elements.get("definitions").children[0].textContent, `Definition ${index + 1}`);
+    assert.doesNotMatch(game.elements.get("round").textContent, /Review/);
+    if (index === 0) {
+      await game.answer("aple");
+      await game.answer(word); // Fixing it now must still leave a review at the end.
+    } else if (index === 1) {
+      await game.click("reveal-word");
+    } else {
+      await game.answer(word);
+    }
+    assert.equal(game.elements.get("round-review").hidden, true);
+    await game.click("next-word");
+  }
+  assert.match(game.elements.get("round").textContent, /Review/);
+  assert.equal(game.elements.get("definitions").children[0].textContent, "Definition 1");
+  assert.equal(game.calls.filter(({ url }) => url.startsWith("/api/game/word?")).length, 8);
+  await game.answer("apple");
+  await game.click("next-word");
+  assert.equal(game.elements.get("definitions").children[0].textContent, "Definition 2");
+  await game.answer("banana");
+  await game.click("next-word");
+  assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
+  assert.deepEqual(game.elements.get("missed-words").children.map((item) => item.textContent), ["apple", "banana"]);
+  assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 8, total: 8 });
+});
+
+test("repeated wrong guesses followed by a reveal schedule just one later review", async (t) => {
+  const game = await startGame(t, { words: ["apple"] });
+  await game.answer("aple");
+  await game.answer("appel");
+  await game.click("reveal-word");
+  assert.equal(game.elements.get("score").textContent, "0");
+  await game.click("next-word");
+  assert.equal(game.elements.get("answer").value, "");
+  await game.answer("apple");
+  assert.equal(game.elements.get("next-word").textContent, "See results");
+  await game.click("next-word");
+  assert.deepEqual(game.elements.get("missed-words").children.map((item) => item.textContent), ["apple"]);
+  assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 1, total: 1 });
+});
+
+test("correcting the only word after a mistake cannot finish the set before its later review", async (t) => {
+  const game = await startGame(t, { words: ["apple"] });
+  await game.answer("aple");
+  await game.answer("apple");
+  assert.equal(game.elements.get("score").textContent, "0");
+  assert.equal(game.elements.get("next-word").textContent, "Next word");
+  assert.equal(game.elements.get("round-review").hidden, true);
+  await game.click("next-word");
+  assert.match(game.elements.get("round").textContent, /Review/);
+  await game.answer("apple");
+  assert.equal(game.elements.get("next-word").textContent, "See results");
+  await game.click("next-word");
+  assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
+});
+
+test("a perfect set displays a first-try message and no missed words", async (t) => {
+  const game = await startGame(t, { words: ["apple"] });
+  await game.answer("apple");
+  await game.click("next-word");
+  assert.match(game.elements.get("review-message").textContent, /first try/);
+  assert.equal(game.elements.get("missed-words").hidden, true);
+});
+
+test("unusable new words do not discard pending reviews", async (t) => {
+  const game = await startGame(t, { usable: 1 });
+  await game.click("reveal-word");
+  await game.click("next-word");
+  assert.match(game.elements.get("round").textContent, /Review/);
+  assert.equal(game.elements.get("round-review").hidden, true);
+  await game.answer("apple");
+  await game.click("next-word");
+  assert.equal(game.elements.get("word-total").textContent, "1");
+  assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 1, total: 1 });
+});
+
+test("results use the actual set size when the server runs out of usable words", async (t) => {
+  const game = await startGame(t, { usable: 1 });
+  await game.answer("apple");
+  await game.click("next-word");
+  assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
+  assert.equal(game.elements.get("word-total").textContent, "1");
+  assert.equal(game.elements.get("score").textContent, "1");
+});
+
+test("a failed answer request can be retried without falsely counting a mistake", async (t) => {
+  const game = await startGame(t, { words: ["apple"] });
+  game.apiFailures.set("/api/game/answer", true);
+  await game.answer("apple");
+  assert.equal(game.elements.get("game-error").hidden, false);
+  assert.equal(game.elements.get("check-answer").disabled, false);
+  await game.answer("apple");
+  await game.click("next-word");
+  assert.match(game.elements.get("review-message").textContent, /first try/);
+});
+
+test("stats storage failure still shows completed results", async (t) => {
+  const game = await startGame(t, { words: ["apple"], storageFails: true });
+  await game.click("reveal-word");
+  await game.click("next-word");
+  await game.answer("apple");
+  await game.click("next-word");
+  assert.equal(game.elements.get("round-review").hidden, false);
+  assert.match(game.elements.get("audio-status").textContent, /could not be saved/);
+});
+
+test("an empty set offers a retry and does not save a completed round", async (t) => {
+  const game = await startGame(t, { words: [] });
+  assert.equal(game.elements.get("game-title").textContent, "No words available");
+  assert.equal(game.elements.get("next-word").disabled, false);
+  assert.equal(game.saved.size, 0);
+});

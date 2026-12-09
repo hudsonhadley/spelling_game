@@ -2,6 +2,7 @@
 __pycache__/
 *.py[codz]
 *$py.class
+.appenv.example
 
 # C extensions
 *.so
@@ -226,3 +227,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Local environment variants and credentials
+.env.*
+!.env.example
+.appenv.*
+
+# Local SQLite databases and sidecar files
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite3-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+
+# TypeScript incremental build cache
+*.tsbuildinfo
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
