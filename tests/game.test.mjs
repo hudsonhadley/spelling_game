@@ -10,9 +10,15 @@ class Element extends EventTarget {
   value = "";
   textContent = "";
   children = [];
+  playCalls = 0;
+  playError = null;
   focus() {}
   select() {}
   pause() {}
+  play() {
+    this.playCalls += 1;
+    return this.playError ? Promise.reject(this.playError) : Promise.resolve();
+  }
   removeAttribute(name) { delete this[name]; }
   replaceChildren(...children) { this.children = children; }
 }
@@ -20,7 +26,7 @@ class Element extends EventTarget {
 let scenario = 0;
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function startGame(t, { words = ["apple", "banana", "candle"], difficulty = "easy", usable = words.length, storageFails = false } = {}) {
+async function startGame(t, { words = ["apple", "banana", "candle"], difficulty = "easy", usable = words.length, storageFails = false, audio = false, autoplayError = null } = {}) {
   const html = await readFile(new URL("../src/spelling_game/templates/game.html", import.meta.url), "utf8");
   const elements = new Map();
   for (const match of html.matchAll(/<[a-z][a-z0-9-]*\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
@@ -32,6 +38,9 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
   const saved = new Map();
   const calls = [];
   const apiFailures = new Map();
+  const timers = new Map();
+  let timerId = 0;
+  elements.get("word-audio").playError = autoplayError;
   let activeId = null;
   const globals = {
     document: {
@@ -42,6 +51,12 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
     window: {
       location: { search: `?difficulty=${difficulty}`, pathname: "/game", reload() {} },
       addEventListener() {},
+      setTimeout(callback, duration) {
+        const id = ++timerId;
+        timers.set(id, { callback, duration });
+        return id;
+      },
+      clearTimeout(id) { timers.delete(id); },
     },
     localStorage: {
       getItem: (key) => saved.get(key) ?? null,
@@ -67,7 +82,7 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
         activeId = id;
         return Response.json({
           id, available: words.length, length: words[id - 1].length,
-          definitions: [`Definition ${id}`], part_of_speech: "noun", audio_url: null,
+          definitions: [`Definition ${id}`], part_of_speech: "noun", audio_url: audio ? `/api/game/audio/${id}` : null,
         });
       }
       const body = JSON.parse(init.body);
@@ -92,8 +107,16 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
   await import(gameUrl.href);
   await settle();
   return {
-    elements, saved, calls, apiFailures,
+    elements, saved, calls, apiFailures, timers,
     get activeId() { return activeId; },
+    async advance(duration) {
+      assert.equal(timers.size, 1, "one automatic advance should be scheduled");
+      const [id, timer] = [...timers.entries()][0];
+      assert.equal(timer.duration, duration);
+      timers.delete(id);
+      timer.callback();
+      await settle();
+    },
     async click(id) {
       const element = elements.get(id);
       assert.equal(element.disabled, false, `${id} should be enabled`);
@@ -108,6 +131,57 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
     },
   };
 }
+
+test("automatic advancement and audio preserve immediate retries and final reviews", async (t) => {
+  const game = await startGame(t, { audio: true });
+  const el = (id) => game.elements.get(id);
+  assert.equal(el("word-audio").playCalls, 1);
+  await game.answer("aple");
+  assert.equal(game.timers.size, 0);
+  assert.equal(el("answer").disabled, false);
+  await game.answer("apple");
+  assert.equal(el("score").textContent, "0");
+  await game.advance(1200);
+  assert.equal(el("definitions").children[0].textContent, "Definition 2");
+  await game.click("reveal-word");
+  await game.advance(3500);
+  await game.answer("candle");
+  await game.advance(1200);
+  assert.match(el("round").textContent, /Review/);
+  assert.equal(el("definitions").children[0].textContent, "Definition 1");
+  await game.answer("apple");
+  await game.advance(1200);
+  await game.answer("banana");
+  await game.advance(1200);
+  assert.equal(el("game-title").textContent, "Practice complete!");
+  assert.equal(el("word-audio").playCalls, 5);
+  assert.equal(game.timers.size, 0);
+  assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 3, total: 3 });
+});
+
+test("manual advancement cancels the automatic timer", async (t) => {
+  const game = await startGame(t);
+  await game.answer("apple");
+  assert.equal(game.timers.size, 1);
+  await game.click("next-word");
+  assert.equal(game.timers.size, 0);
+  assert.equal(game.elements.get("definitions").children[0].textContent, "Definition 2");
+  assert.equal(game.elements.get("answer").disabled, false);
+});
+
+test("blocked autoplay still lets the player start audio manually", async (t) => {
+  const game = await startGame(t, { audio: true, autoplayError: new DOMException("Autoplay blocked", "NotAllowedError") });
+  const audio = game.elements.get("word-audio");
+  assert.match(game.elements.get("audio-status").textContent, /Press Play word/);
+  assert.equal(game.elements.get("play-word").disabled, false);
+  assert.equal(game.elements.get("answer").disabled, false);
+  audio.playError = null;
+  await game.click("play-word");
+  assert.equal(audio.playCalls, 2);
+  audio.ended = true;
+  audio.dispatchEvent(new Event("ended"));
+  assert.match(game.elements.get("audio-status").textContent, /Listen again/);
+});
 
 for (const difficulty of ["easy", "medium", "hard"]) {
   test(`${difficulty}: wrong and revealed words return, and results wait until all are correct`, async (t) => {

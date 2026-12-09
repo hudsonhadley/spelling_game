@@ -80,6 +80,8 @@ let reviewing = false;
 let resolved = false; // this turn is finished; a missed word still needs a later retry
 let complete = false; // the round is over
 let busy = false;
+let advanceTimer: number | undefined;
+let playbackAttempt = 0;
 
 // ---- server calls --------------------------------------------------------
 async function api<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -155,41 +157,32 @@ function updateRoundLabel(): void {
 }
 
 function stopAudio(): void {
+  playbackAttempt += 1;
   els.audio.pause();
 }
 
-function listenForPlaybackEnd(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      els.audio.removeEventListener("ended", onEnded);
-      els.audio.removeEventListener("error", onError);
-    };
-    const onEnded = () => {
-      cleanup();
-      resolve();
-    };
-    const onError = () => {
-      cleanup();
-      reject(new Error("The pronunciation could not be loaded."));
-    };
-    els.audio.addEventListener("ended", onEnded);
-    els.audio.addEventListener("error", onError);
-  });
+function showPlaybackError(): void {
+  els.audioStatus.textContent = "The pronunciation could not be played. Press Play word to try again.";
 }
 
 async function playWord(): Promise<void> {
-  if (!current?.audio_url) {
+  if (resolved || complete || !current?.audio_url) {
     return;
   }
+  const attempt = ++playbackAttempt;
   els.audioStatus.textContent = "Playing word...";
   els.answer.focus();
   try {
     els.audio.currentTime = 0;
     await els.audio.play();
-    await listenForPlaybackEnd();
-    els.audioStatus.textContent = "Listen again whenever you need.";
-  } catch {
-    els.audioStatus.textContent = "The pronunciation could not be played. Press Play word to try again.";
+  } catch (error) {
+    if (attempt === playbackAttempt) {
+      if (error instanceof DOMException && error.name === "NotAllowedError") {
+        els.audioStatus.textContent = "Press Play word to hear the pronunciation.";
+      } else {
+        showPlaybackError();
+      }
+    }
   }
 }
 
@@ -214,7 +207,6 @@ function renderPrompt(prompt: WordPrompt, isReview = false): void {
   if (prompt.audio_url) {
     els.audio.src = prompt.audio_url;
     els.playButton.disabled = false;
-    els.audioStatus.textContent = "Press Play word to listen.";
   } else {
     els.audio.removeAttribute("src");
     els.playButton.disabled = true;
@@ -228,18 +220,22 @@ function renderPrompt(prompt: WordPrompt, isReview = false): void {
   els.nextButton.disabled = true;
   els.nextButton.textContent = "Next word";
   clearFeedback();
-  (prompt.audio_url ? els.playButton : els.answer).focus();
+  els.answer.focus();
+  void playWord();
 }
 
-function finishWord(): void {
+function finishWord(feedbackDuration: number): void {
   resolved = true;
+  stopAudio();
+  els.playButton.disabled = true;
+  els.audioStatus.textContent = "";
   els.answer.disabled = true;
   els.checkButton.disabled = true;
   els.revealButton.disabled = true;
   els.nextButton.disabled = false;
   els.nextButton.textContent = round.complete ? "See results" : "Next word";
   updateRoundLabel();
-  els.nextButton.focus();
+  advanceTimer = window.setTimeout(onNext, feedbackDuration);
 }
 
 function saveStats(): void {
@@ -370,7 +366,7 @@ async function checkAnswer(event: SubmitEvent): Promise<void> {
           : "Correct! You have mastered this word.",
         "success",
       );
-      finishWord();
+      finishWord(1200);
     } else {
       round.recordAttempt(current, false);
       showFeedback("Not quite. Listen again and keep trying, or show the answer. This word will still come back later, even if you get it right now.", "warning");
@@ -396,7 +392,7 @@ async function revealWord(): Promise<void> {
     const result = await postJson<{ word: string }>("/api/game/reveal", { id: current.id });
     round.recordAttempt(current, false, result.word);
     showFeedback(`The spelling is "${result.word}". It will come back later; spell it correctly to finish the set.`, "info");
-    finishWord();
+    finishWord(3500);
   } catch (error) {
     showError(errorMessage(error));
   } finally {
@@ -405,6 +401,8 @@ async function revealWord(): Promise<void> {
 }
 
 function onNext(): void {
+  window.clearTimeout(advanceTimer);
+  advanceTimer = undefined;
   if (complete) {
     window.location.reload();
   } else if (resolved || current === null) {
@@ -418,6 +416,16 @@ function onNext(): void {
 }
 
 els.playButton.addEventListener("click", () => void playWord());
+els.audio.addEventListener("ended", () => {
+  if (!els.playButton.disabled && els.audio.ended) {
+    els.audioStatus.textContent = "Listen again whenever you need.";
+  }
+});
+els.audio.addEventListener("error", () => {
+  if (!els.playButton.disabled && els.audio.error) {
+    showPlaybackError();
+  }
+});
 els.form.addEventListener("submit", (event) => void checkAnswer(event));
 els.revealButton.addEventListener("click", () => void revealWord());
 els.nextButton.addEventListener("click", onNext);
