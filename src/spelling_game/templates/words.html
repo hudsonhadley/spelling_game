@@ -14,8 +14,7 @@
     <h1 class="fw-bold">Your word library</h1>
     <p class="text-body-secondary">Listen to practice words or add a new word with its pronunciation.</p>
     <p class="alert alert-secondary small">Words and uploaded recordings are saved on the server. Definitions and pronounciations come from the dictionary API when available. Otherwise, you'll be asked to provide them.</p>
-    <div id="access-notice" class="alert alert-warning" hidden>Select the Admin preview role on the <a href="{{ url_for('core.main') }}" class="alert-link">home page</a> to manage words.</div>
-    <div id="manager" hidden>
+    <div id="manager">
       <section class="card border-0 shadow-sm mb-4"><div class="card-body p-4">
         <h2 class="h4 mb-3">Add a word</h2>
         <form id="word-form" class="row g-3" action="{{ url_for('api.add_word') }}" method="post" enctype="multipart/form-data">
