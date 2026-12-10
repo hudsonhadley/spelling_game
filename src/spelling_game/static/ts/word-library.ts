@@ -1,6 +1,6 @@
 import { read } from "./storage.js";
 
-export { save, isAdmin } from "./storage.js";
+export { save } from "./storage.js";
 
 interface PracticeWord {
   word: string;

@@ -1,5 +1,3 @@
-import * as library from "./word-library.js";
-
 interface LibraryWord {
   id: number;
   word: string;
@@ -36,8 +34,6 @@ const saveButton = byId<HTMLButtonElement>("save-word");
 const filter = byId<HTMLSelectElement>("filter");
 const wordList = byId<HTMLTableSectionElement>("word-list");
 const status = byId<HTMLParagraphElement>("status");
-const manager = byId<HTMLDivElement>("manager");
-const accessNotice = byId<HTMLDivElement>("access-notice");
 
 const csrfToken = document.querySelector<HTMLMetaElement>(
   'meta[name="csrf-token"]',
@@ -94,13 +90,7 @@ function playAudio(url: string): Promise<void> {
 }
 
 function render(): void {
-  const admin = library.isAdmin();
-
-  manager.hidden = !admin;
-  accessNotice.hidden = admin;
   wordList.replaceChildren();
-
-  if (!admin) return;
 
   const words = builtInWords.filter(
     item => filter.value === "all" || item.difficulty === filter.value,
@@ -246,6 +236,7 @@ form.addEventListener("submit", async event => {
 
 filter.addEventListener("change", render);
 window.addEventListener("pageshow", render);
-window.addEventListener("storage", render);
 
 render();
+
+export {};

@@ -1,4 +1,4 @@
-// Browser-local stats and UI preview preferences.
+// Browser-local practice stats.
 export function read(key: string, fallback: unknown): unknown {
   try {
     return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback;
@@ -22,8 +22,4 @@ export function stats(): { rounds: number; correct: number; total: number } {
 
 export function save(key: string, value: unknown): void {
   localStorage.setItem(key, JSON.stringify(value));
-}
-
-export function isAdmin(): boolean {
-  return read('spelling.role', 'player') === 'admin';
 }
