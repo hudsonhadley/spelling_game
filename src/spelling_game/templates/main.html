@@ -33,31 +33,30 @@
       </div>
     </section>
     <section id="admin-tools" class="card border-success mb-4" {% if not current_user or current_user.role != ADMIN %}hidden{% endif %}><div class="card-body d-sm-flex align-items-center justify-content-between gap-3"><div><h2 class="h5">Admin tools</h2><p class="text-body-secondary mb-3 mb-sm-0">Manage practice words and their recordings.</p></div><a class="btn btn-success" href="{{ url_for('core.words') }}">Manage words</a></div></section>
-    <aside class="border-top pt-3">
-      <label for="preview-role" class="form-label small fw-semibold">Preview role</label>
-      <select id="preview-role" class="form-select w-auto"><option value="player">Player</option><option value="admin">Admin</option></select>
-      <p class="small text-body-secondary mt-2">Frontend demo only. Stats, words, and recordings stay in this browser. This role switch is for previewing the interface; real admin permissions require backend authentication.</p>
-      <p id="storage-status" role="status" class="text-danger small"></p>
-    </aside>
-    <noscript><p class="alert alert-warning">Enable JavaScript to load stats and preview admin tools.</p></noscript>
+    
+    <noscript>
+      <p class="alert alert-warning">Enable JavaScript to load stats.</p>
+    </noscript>
   </main>
   <script type="module">
-    import * as Spelling from "{{ url_for('static', filename='dist/storage.js') }}";
+  import { stats } from "{{ url_for('static', filename='dist/storage.js') }}";
 
-    function refresh() {
-      const stats = Spelling.stats();
-      for (const key of ['rounds', 'total', 'correct']) document.getElementById(key).textContent = stats[key];
-      document.getElementById('accuracy').textContent = `${stats.total ? Math.round(stats.correct / stats.total * 100) : 0}%`;
-      document.getElementById('admin-tools').hidden = !Spelling.isAdmin();
-      document.getElementById('preview-role').value = Spelling.isAdmin() ? 'admin' : 'player';
+  function refresh() {
+    const currentStats = stats();
+
+    for (const key of ['rounds', 'total', 'correct']) {
+      document.getElementById(key).textContent = currentStats[key];
     }
-    document.getElementById('preview-role').addEventListener('change', event => {
-      try { Spelling.save('spelling.role', event.target.value); refresh(); }
-      catch { document.getElementById('storage-status').textContent = 'Browser storage is unavailable. The preview role could not be saved.'; refresh(); }
-    });
-    window.addEventListener('pageshow', refresh);
-    window.addEventListener('storage', refresh);
-    refresh();
-  </script>
+
+    document.getElementById('accuracy').textContent =
+      `${currentStats.total
+        ? Math.round(currentStats.correct / currentStats.total * 100)
+        : 0}%`;
+  }
+
+  window.addEventListener('pageshow', refresh);
+  window.addEventListener('storage', refresh);
+  refresh();
+</script>
 </body>
 </html>
