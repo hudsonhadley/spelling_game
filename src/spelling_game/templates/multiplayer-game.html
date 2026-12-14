@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Two-player game | Spelling Game</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous">
+  <link href="{{ url_for('static', filename='css/terminal.css') }}" rel="stylesheet">
+  <link href="{{ url_for('static', filename='css/multiplayer.css') }}" rel="stylesheet">
+</head>
+<body class="terminal-theme">
+  <header class="site-header py-3"><div class="container d-flex justify-content-between align-items-center gap-3"><a class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Home</a></div></header>
+  <main id="multiplayer-page" class="container py-5" data-room-code="{{ room_code }}">
+    <div class="row justify-content-center"><div class="col-md-9 col-lg-7">
+      <p class="terminal-label">Mission // two-player challenge</p>
+      <h1 class="h2 fw-bold">Two-player game</h1>
+      <p id="match-set" class="text-body-secondary"></p>
+      <div id="match-error" class="alert alert-danger" role="alert" hidden></div>
+      <ul id="match-players" class="list-group list-group-flush mb-3" aria-label="Player progress"></ul>
+      <p id="match-status" class="mb-4" role="status" aria-live="polite">Loading your game...</p>
+      <section id="match-play" class="card border-0 shadow-sm rounded-4" aria-labelledby="match-word-title" hidden><div class="card-body p-4 p-md-5">
+        <p id="match-progress" class="text-success small fw-bold"></p>
+        <h2 id="match-word-title" class="h3">What word do you hear?</h2>
+        <button id="match-play-word" class="btn btn-success btn-lg w-100 my-3" type="button">Play word</button>
+        <audio id="match-audio" preload="auto"></audio>
+        <p id="match-audio-status" class="small text-body-secondary" role="status"></p>
+        <div class="border-start border-success border-4 bg-body-tertiary p-3 mb-3">
+          <div class="d-flex justify-content-between align-items-center gap-3 mb-2"><p class="small text-uppercase fw-bold text-success mb-0">Definition</p><span id="match-length" class="badge text-bg-success"></span></div>
+          <p id="match-definition" class="mb-0"></p>
+        </div>
+        <form id="match-answer-form">
+          <label for="match-answer" class="form-label fw-semibold">Your spelling</label>
+          <input id="match-answer" class="form-control form-control-lg" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="100" required aria-describedby="match-answer-help match-length">
+          <p id="match-answer-help" class="small text-body-secondary mt-2">One answer per word. Scores and spellings appear when both players finish. Missed words do not return.</p>
+          <button id="match-submit" class="btn btn-dark w-100" type="submit">Submit answer</button>
+        </form>
+        <button id="match-skip" class="btn btn-outline-secondary mt-3" type="button">Skip word</button>
+      </div></section>
+      <section id="match-results" class="card border-0 shadow-sm" aria-labelledby="match-results-title" hidden><div class="card-body p-4">
+        <div class="match-winner-banner mb-4" role="status" aria-live="polite" aria-atomic="true">
+          <p id="match-winner-kicker" class="match-winner-kicker mb-2"></p>
+          <div class="match-winner-stars" aria-hidden="true">&#9733; &#127942; &#9733;</div>
+          <h2 id="match-results-title" class="match-winner-title" tabindex="-1"></h2>
+          <p id="match-winner-message" class="mb-0"></p>
+        </div>
+        <p>Both players have finished. See each player's score and missed words below.</p>
+        <div id="match-scores" class="row g-3 mb-4"></div>
+        <details class="mb-4"><summary class="fw-semibold mb-3">Compare every answer</summary><div class="table-responsive"><table class="table align-middle"><caption>One point per correct word. Skipped words score zero.</caption><thead><tr><th scope="col">Correct spelling</th><th id="results-player-one" scope="col"></th><th id="results-player-two" scope="col"></th></tr></thead><tbody id="match-answer-review"></tbody></table></div></details>
+        <a class="btn btn-success" href="{{ url_for('core.multiplayer') }}">Create or join another game</a>
+      </div></section>
+      <noscript><p class="alert alert-warning mt-4">Enable JavaScript to play a two-player game.</p></noscript>
+    </div></div>
+  </main>
+  <script type="module" src="{{ url_for('static', filename='dist/multiplayer-game.js') }}"></script>
+</body>
+</html>

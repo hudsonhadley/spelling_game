@@ -18,6 +18,7 @@ class AuthTests(unittest.TestCase):
             TESTING = True
             SECRET_KEY = "test-only-key"
             AUTH_DATABASE = str(Path(self.directory.name) / "accounts.sqlite3")
+            GAME_DATABASE = str(Path(self.directory.name) / "game.sqlite3")
         self.app = create_app(Config)
         self.client = self.app.test_client()
         self.database = Config.AUTH_DATABASE

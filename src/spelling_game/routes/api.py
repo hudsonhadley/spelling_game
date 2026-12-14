@@ -23,10 +23,10 @@ from functools import wraps
 
 from flask import Response, jsonify, request, url_for
 
-from spelling_game import dictionary, word_bank
+from spelling_game import dictionary, word_bank, word_lists
 from spelling_game.routes import api_bp
-from spelling_game.routes.auth import get_current_user
-from spelling_game.db import game_database
+from spelling_game.routes.auth import can_edit_word_list, get_current_user
+from spelling_game.db import MISSED_WORD_LIMIT, game_database, get_word_lists, parse_list_id, remember_missed_words
 from spelling_game.routes.auth import ADMIN
 from spelling_game.forms import AddWordForm
 
@@ -60,6 +60,12 @@ def _parse_ids(raw: str) -> set[int]:
     return {int(part) for part in raw.split(",") if part.strip().isdigit()}
 
 
+def _prompt_response(**data):
+    response = jsonify(**data)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _json_word_id():
     """Validate a JSON body containing an integer word "id".
 
@@ -86,35 +92,61 @@ def _json_word_id():
 @api_bp.get("/game/word")
 @api_login_required
 def game_word():
-    """Pick a random word of ?difficulty= that is not in ?exclude=1,2,3.
+    """Pick from ?practice=missed, ?list_id= or ?difficulty=, excluding ?exclude=.
 
-    Returns {"done": true} when every word of that difficulty was excluded.
-    "available" is how many words exist at this difficulty.
+    Returns {"done": true} when the selected pool has been exhausted.
+    "available" is the number of words in the selected pool.
     """
+    practice = request.args.get("practice")
+    if practice is not None and (practice != "missed" or "list_id" in request.args):
+        return _error("Unknown practice set.", 400)
+    raw_list_id = request.args.get("list_id")
+    list_id = parse_list_id(raw_list_id)
+    if raw_list_id is not None and list_id is None:
+        return _error("Invalid word list.", 400)
     difficulty = request.args.get("difficulty", "easy")
-    if difficulty not in word_bank.DIFFICULTIES:
+    if practice is None and list_id is None and difficulty not in word_bank.DIFFICULTIES:
         return _error("Unknown difficulty.", 400)
 
     with game_database() as db:
-        pool = db.execute(
-            """
-            SELECT
-                id,
-                spelling,
-                definition,
-                recording_audio IS NOT NULL AS has_recording
-            FROM words
-            WHERE difficulty = ?
-            ORDER BY id
-            """,
-            (difficulty,),
-        ).fetchall()
-        
+        if practice == "missed":
+            pool = db.execute("""
+                SELECT words.id, words.spelling, words.definition,
+                       words.recording_audio IS NOT NULL AS has_recording
+                FROM missed_word_history AS history
+                JOIN words ON words.spelling = history.spelling
+                WHERE history.user_id = ?
+                ORDER BY history.id DESC LIMIT ?
+            """, (get_current_user()["id"], MISSED_WORD_LIMIT)).fetchall()
+            metadata = {"available": len(pool), "practice": "missed", "list_name": "Recent missed words"}
+        elif list_id is not None:
+            selected = db.execute("SELECT id, name FROM word_lists WHERE id = ?", (list_id,)).fetchone()
+            if selected is None:
+                return _error("Word list not found.", 404)
+            pool = db.execute("""
+                SELECT words.id, words.spelling, words.definition,
+                       words.recording_audio IS NOT NULL AS has_recording
+                FROM words
+                JOIN word_list_words AS members ON members.word_id = words.id
+                WHERE members.list_id = ?
+                ORDER BY members.position
+            """, (list_id,)).fetchall()
+            metadata = {"available": len(pool), "list_id": list_id, "list_name": selected["name"]}
+        else:
+            pool = db.execute("""
+                SELECT id, spelling, definition,
+                       recording_audio IS NOT NULL AS has_recording
+                FROM words
+                WHERE difficulty = ?
+                ORDER BY id
+            """, (difficulty,)).fetchall()
+            metadata = {"available": len(pool), "difficulty": difficulty}
+
     excluded = _parse_ids(request.args.get("exclude", ""))
     candidates = [word for word in pool if word["id"] not in excluded]
 
     if not candidates:
-        return jsonify(done=True, available=len(pool))
+        return _prompt_response(done=True, **metadata)
     
     random.shuffle(candidates)
 
@@ -177,10 +209,9 @@ def game_word():
 
         has_audio = has_recording or has_api_audio
 
-        return jsonify(
+        return _prompt_response(
             id=word["id"],
-            difficulty=difficulty,
-            available=len(pool),
+            **metadata,
             length=len(spelling),
             definitions=definitions,
             part_of_speech=part_of_speech,
@@ -192,7 +223,7 @@ def game_word():
         )
 
     if len(candidates) <= LOOKUP_ATTEMPTS:
-        return jsonify(done=True, available=len(pool))
+        return _prompt_response(done=True, **metadata)
 
     return _error(
         "Could not find a usable definition. Please try again.",
@@ -236,6 +267,9 @@ def game_answer():
         return _error("The word has invalid spelling data.", 500)
 
     correct = answer.strip().lower() == spelling.lower()
+    if not correct:
+        with game_database() as db:
+            remember_missed_words(db, get_current_user()["id"], [spelling])
 
     return jsonify(
         correct=correct,
@@ -255,7 +289,22 @@ def game_reveal():
     if word is None:
         return _error("Unknown word.", 404)
 
+    with game_database() as db:
+        remember_missed_words(db, get_current_user()["id"], [word["spelling"]])
     return jsonify(word=word["spelling"])
+
+
+@api_bp.get("/game/missed-words")
+@api_login_required
+def missed_words():
+    with game_database() as db:
+        rows = db.execute("""
+            SELECT spelling FROM missed_word_history
+            WHERE user_id = ? ORDER BY id DESC LIMIT ?
+        """, (get_current_user()["id"], MISSED_WORD_LIMIT)).fetchall()
+    response = jsonify(words=[row["spelling"] for row in rows])
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @api_bp.post("/words")
@@ -363,6 +412,95 @@ def add_word():
         difficulty=difficulty,
         pronunciation_source="api" if has_api_audio else "upload",
     ), 201
+
+
+@api_bp.get("/word-lists")
+@api_login_required
+def list_word_lists():
+    return jsonify(lists=get_word_lists())
+
+
+@api_bp.post("/word-lists")
+@api_login_required
+def create_word_list():
+    return _save_word_list()
+
+
+@api_bp.put("/word-lists/<int:list_id>")
+@api_login_required
+def update_word_list(list_id):
+    return _save_word_list(list_id)
+
+
+def _save_word_list(list_id=None):
+    user = get_current_user()
+    creating = list_id is None
+    if not creating:
+        with game_database() as db:
+            selected = db.execute("SELECT * FROM word_lists WHERE id = ?", (list_id,)).fetchone()
+        if selected is None:
+            return _error("Word list not found.", 404)
+        if not can_edit_word_list(user, selected):
+            return _error("You can only edit word lists you created.", 403)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _error("Send a JSON body.", 400)
+    name = data.get("name")
+    if not isinstance(name, str) or not 1 <= len(name := " ".join(name.split())) <= 80:
+        return _error("Enter a list name between 1 and 80 characters.", 400)
+    try:
+        spellings = word_lists.parse_words(data.get("words"))
+    except ValueError as error:
+        return _error(str(error), 400)
+
+    with game_database() as db:
+        if db.execute("SELECT id FROM word_lists WHERE name = ? AND id != ?", (name, list_id or 0)).fetchone():
+            return _error("A word list with this name already exists.", 409)
+        placeholders = ",".join("?" for _ in spellings)
+        existing = {
+            row["spelling"].lower(): dict(row)
+            for row in db.execute(f"SELECT * FROM words WHERE spelling IN ({placeholders})", spellings)
+        }
+
+    try:
+        prepared = word_lists.prepare_words(spellings, existing)
+    except dictionary.DictionaryError as error:
+        return _dictionary_failure(error)
+    errors = [{"word": item["word"], "error": item["error"]} for item in prepared if "error" in item]
+    if errors:
+        return jsonify(error="Nothing was saved. Fix these words and try again.", word_errors=errors), 422
+
+    try:
+        with game_database() as db:
+            # The whole edit commits together, preserving the old list on failure.
+            if creating:
+                cursor = db.execute("INSERT INTO word_lists (name, owner_id) VALUES (?, ?)", (name, user["id"]))
+                list_id = cursor.lastrowid
+            else:
+                selected = db.execute("SELECT * FROM word_lists WHERE id = ?", (list_id,)).fetchone()
+                if selected is None:
+                    return _error("Word list not found.", 404)
+                if not can_edit_word_list(user, selected):
+                    return _error("You can only edit word lists you created.", 403)
+                db.execute("UPDATE word_lists SET name = ? WHERE id = ?", (name, list_id))
+                db.execute("DELETE FROM word_list_words WHERE list_id = ?", (list_id,))
+            for position, item in enumerate(prepared):
+                db.execute("""
+                    INSERT INTO words (spelling, definition, recording_audio, recording_mimetype)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(spelling) DO UPDATE SET
+                        definition = CASE WHEN trim(COALESCE(words.definition, '')) = ''
+                            THEN excluded.definition ELSE words.definition END,
+                        recording_audio = COALESCE(words.recording_audio, excluded.recording_audio),
+                        recording_mimetype = COALESCE(words.recording_mimetype, excluded.recording_mimetype)
+                """, (item["word"], item["definition"], item["audio"], item["mimetype"]))
+                word_id = db.execute("SELECT id FROM words WHERE spelling = ?", (item["word"],)).fetchone()["id"]
+                db.execute("INSERT INTO word_list_words (list_id, word_id, position) VALUES (?, ?, ?)",
+                           (list_id, word_id, position))
+    except sqlite3.IntegrityError:
+        return _error("A word list with this name already exists.", 409)
+    return jsonify(id=list_id, name=name, word_count=len(prepared)), 201 if creating else 200
+
 
 @api_bp.get("/words/<int:word_id>/audio")
 @api_login_required

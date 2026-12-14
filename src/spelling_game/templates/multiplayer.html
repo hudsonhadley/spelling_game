@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Two-player mode | Spelling Game</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous">
+  <link href="{{ url_for('static', filename='css/terminal.css') }}" rel="stylesheet">
+</head>
+<body class="terminal-theme">
+  <header class="site-header py-3"><div class="container d-flex justify-content-between align-items-center gap-3"><a class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Home</a></div></header>
+  <main id="multiplayer-page" class="container py-5" data-room-code="{{ room_code }}">
+    <div class="row justify-content-center"><div class="col-lg-9 col-xl-8">
+      <p class="terminal-label">Link up // challenge a friend</p>
+      <h1 class="fw-bold mb-3">Two-player lobby</h1>
+      <p class="text-body-secondary mb-4">You both get the same words in the same order. Submit one answer per word, or skip it. Scores and correct spellings stay hidden until both players finish. Missed words do not return.</p>
+      <div id="match-error" class="alert alert-danger" role="alert" hidden></div>
+      <section id="match-setup" class="row g-4">
+        <div class="col-md-6"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-4">
+          <h2 class="h4">Create a game</h2>
+          <form id="create-match">
+            <label for="match-selection" class="form-label">Choose your words</label>
+            <select id="match-selection" class="form-select mb-3">
+              <optgroup label="Difficulty (up to 8 words)">
+                <option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option>
+              </optgroup>
+              {% if word_lists %}<optgroup label="Named lists (every word)">{% for list in word_lists %}<option value="list:{{ list.id }}" {% if not list.word_count %}disabled{% endif %}>{{ list.name }} ({{ list.word_count }} words)</option>{% endfor %}</optgroup>{% endif %}
+            </select>
+            <button id="create-match-button" class="btn btn-success w-100" type="submit">Create game</button>
+          </form>
+          <p class="small text-body-secondary mt-3 mb-0">Share the invite link or four-letter code with your friend. Each player logs in with their own account.</p>
+        </div></div></div>
+        <div class="col-md-6"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-4">
+          <h2 class="h4">Join a game</h2>
+          <form id="join-match">
+            <label for="join-code" class="form-label">Four-letter game code</label>
+            <input id="join-code" class="form-control text-uppercase mb-3" type="text" minlength="4" maxlength="4" pattern="[A-Za-z]{4}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD" required aria-describedby="join-code-help">
+            <button id="join-match-button" class="btn btn-dark w-100" type="submit">Join game</button>
+          </form>
+          <p id="join-code-help" class="small text-body-secondary mt-3 mb-0">Enter your friend's code, or open their invite link. The game starts when the second player joins.</p>
+        </div></div></div>
+      </section>
+      <section id="match-room" hidden>
+        <div class="card border-0 shadow-sm mb-4"><div class="card-body p-4">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3"><div><span class="text-body-secondary small">Game code</span><p id="room-code" class="h2 fw-bold font-monospace mb-0"></p></div><span id="match-set" class="badge text-bg-success text-wrap"></span></div>
+          <label class="form-label" for="invite-link">Invite link</label>
+          <div class="input-group"><input id="invite-link" class="form-control" type="text" readonly><button id="copy-invite" class="btn btn-outline-success" type="button">Copy link</button></div>
+          <p id="copy-status" class="small text-body-secondary mt-2 mb-0" role="status"></p>
+          <ul id="match-players" class="list-group list-group-flush mt-3" aria-label="Player progress"></ul>
+          <p id="match-status" class="mt-3 mb-0" role="status" aria-live="polite">Connecting to the game...</p>
+        </div></div>
+      </section>
+      <noscript><p class="alert alert-warning mt-4">Enable JavaScript to create, join, and play a two-player game.</p></noscript>
+    </div></div>
+  </main>
+  <script type="module" src="{{ url_for('static', filename='dist/multiplayer.js') }}"></script>
+</body>
+</html>

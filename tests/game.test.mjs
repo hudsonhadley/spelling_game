@@ -26,7 +26,7 @@ class Element extends EventTarget {
 let scenario = 0;
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function startGame(t, { words = ["apple", "banana", "candle"], difficulty = "easy", usable = words.length, storageFails = false, audio = false, autoplayError = null } = {}) {
+async function startGame(t, { words = ["apple", "banana", "candle"], difficulty = "easy", usable = words.length, storageFails = false, audio = false, autoplayError = null, listId = null, listName = "Weekly words", missedPractice = false } = {}) {
   const html = await readFile(new URL("../src/spelling_game/templates/game.html", import.meta.url), "utf8");
   const elements = new Map();
   for (const match of html.matchAll(/<[a-z][a-z0-9-]*\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
@@ -49,7 +49,7 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
       createElement: () => new Element(),
     },
     window: {
-      location: { search: `?difficulty=${difficulty}`, pathname: "/game", reload() {} },
+      location: { search: missedPractice ? "?practice=missed" : listId !== null ? `?list_id=${listId}` : `?difficulty=${difficulty}`, pathname: "/game", reload() {} },
       addEventListener() {},
       setTimeout(callback, duration) {
         const id = ++timerId;
@@ -75,13 +75,23 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
         return Response.json({ error: "Temporary server error" }, { status: 502 });
       }
       if (path.pathname === "/api/game/word") {
-        assert.equal(path.searchParams.get("difficulty"), difficulty);
+        if (missedPractice) {
+          assert.equal(path.searchParams.get("practice"), "missed");
+          assert.equal(path.searchParams.get("list_id"), null);
+          assert.equal(path.searchParams.get("difficulty"), null);
+        } else if (listId !== null) {
+          assert.equal(path.searchParams.get("list_id"), String(listId));
+          assert.equal(path.searchParams.get("difficulty"), null);
+        } else {
+          assert.equal(path.searchParams.get("difficulty"), difficulty);
+        }
         const excluded = new Set(path.searchParams.get("exclude").split(",").filter(Boolean).map(Number));
         const id = words.findIndex((_, index) => index < usable && !excluded.has(index + 1)) + 1;
         if (!id) return Response.json({ done: true, available: words.length });
         activeId = id;
         return Response.json({
           id, available: words.length, length: words[id - 1].length,
+          ...(missedPractice ? { list_name: "Recent missed words" } : listId !== null ? { list_name: listName } : {}),
           definitions: [`Definition ${id}`], part_of_speech: "noun", audio_url: audio ? `/api/game/audio/${id}` : null,
         });
       }
@@ -258,6 +268,25 @@ test("an eight-word set saves missed and revealed words for the end", async (t) 
   assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 8, total: 8 });
 });
 
+test("a named list practices all ten words before reviewing mistakes", async (t) => {
+  const words = ["apple", "banana", "candle", "dragon", "eagle", "forest", "garden", "honey", "island", "jungle"];
+  const game = await startGame(t, { words, listId: 7, listName: "Weekly spelling" });
+  for (const [index, word] of words.entries()) {
+    assert.equal(game.elements.get("definitions").children[0].textContent, `Definition ${index + 1}`);
+    assert.match(game.elements.get("round").textContent, /^Weekly spelling/);
+    if (index === 0) await game.answer("aple");
+    await game.answer(word);
+    await game.click("next-word");
+  }
+  assert.match(game.elements.get("round").textContent, /Review/);
+  assert.equal(game.elements.get("word-total").textContent, "10");
+  await game.answer("apple");
+  await game.click("next-word");
+  assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
+  assert.equal(game.calls.filter(({ url }) => url.startsWith("/api/game/word?")).length, 10);
+  assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 10, total: 10 });
+});
+
 test("repeated wrong guesses followed by a reveal schedule just one later review", async (t) => {
   const game = await startGame(t, { words: ["apple"] });
   await game.answer("aple");
@@ -343,4 +372,33 @@ test("an empty set offers a retry and does not save a completed round", async (t
   assert.equal(game.elements.get("game-title").textContent, "No words available");
   assert.equal(game.elements.get("next-word").disabled, false);
   assert.equal(game.saved.size, 0);
+});
+
+test("personal practice plays all 25 missed words before reviewing new mistakes", async (t) => {
+  const words = Array.from({ length: 25 }, (_, index) => "review" + String.fromCharCode(97 + index));
+  const game = await startGame(t, { words, missedPractice: true });
+  for (const [index, word] of words.entries()) {
+    assert.equal(game.elements.get("definitions").children[0].textContent, `Definition ${index + 1}`);
+    assert.match(game.elements.get("round").textContent, /^Recent missed words/);
+    assert.doesNotMatch(game.elements.get("round").textContent, /Review/);
+    if (index === 0) await game.answer("wrong");
+    await game.answer(word);
+    await game.click("next-word");
+  }
+  assert.match(game.elements.get("round").textContent, /Review/);
+  assert.equal(game.elements.get("word-total").textContent, "25");
+  assert.equal(game.calls.filter(({ url }) => url.startsWith("/api/game/word?")).length, 25);
+  await game.answer(words[0]);
+  await game.click("next-word");
+  assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
+  assert.deepEqual(game.elements.get("missed-words").children.map((item) => item.textContent), [words[0]]);
+  assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 25, total: 25 });
+});
+
+test("an empty missed-word list explains how to fill it without starting easy practice", async (t) => {
+  const game = await startGame(t, { words: [], missedPractice: true });
+  assert.equal(game.elements.get("game-title").textContent, "No missed words yet");
+  assert.match(game.elements.get("audio-status").textContent, /fills up automatically/);
+  assert.equal(game.saved.size, 0);
+  assert.equal(game.calls.length, 1);
 });

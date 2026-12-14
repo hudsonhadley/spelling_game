@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{{ 'Edit word list' if selected_list else 'My word lists' }} | Spelling Game</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous">
+  <link href="{{ url_for('static', filename='css/terminal.css') }}" rel="stylesheet">
+</head>
+<body class="terminal-theme">
+  <header class="site-header py-3"><div class="container d-flex justify-content-between align-items-center"><a class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Back to home</a></div></header>
+  <main class="container py-5">
+    <p class="terminal-label">Your words // your challenge</p>
+    <h1 class="fw-bold">{{ 'Edit word list' if selected_list else 'My word lists' }}</h1>
+    <p class="text-body-secondary">Build your own challenges and update them whenever you like. Your lists are available for everyone to play.</p>
+    <section class="card border-0 shadow-sm mb-4" aria-labelledby="list-editor-title"><div class="card-body p-4">
+      <h2 id="list-editor-title" class="h4 mb-3">{{ 'Edit ' ~ selected_list.name if selected_list else 'Create a word list' }}</h2>
+      <form id="list-form" action="{{ url_for('api.update_word_list', list_id=selected_list.id) if selected_list else url_for('api.create_word_list') }}" method="post" data-method="{{ 'PUT' if selected_list else 'POST' }}">
+        <div class="mb-3">
+          <label for="list-name" class="form-label">List name</label>
+          <input id="list-name" name="name" class="form-control" maxlength="80" value="{{ selected_list.name if selected_list else '' }}" placeholder="For example, This week's spelling words" required>
+        </div>
+        <div class="mb-3">
+          <label for="list-words" class="form-label">Words</label>
+          <textarea id="list-words" name="words" class="form-control" rows="8" maxlength="5000" placeholder="butterfly&#10;calendar&#10;friend" aria-describedby="list-help" required>{{ list_words }}</textarea>
+          <p id="list-help" class="form-text">Enter one word per line, or separate words with commas. Up to 50 different words. Definitions and pronunciations are found automatically.{% if selected_list %} Add or remove words here, then save your changes.{% endif %}</p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+          <button id="save-list" class="btn btn-success" type="submit">{{ 'Save changes' if selected_list else 'Create list and get pronunciations' }}</button>
+          {% if selected_list %}<a class="btn btn-outline-success" href="{{ url_for('core.my_word_lists') }}">Back to my lists</a>{% endif %}
+        </div>
+        <p id="list-status" class="mt-3 mb-0" role="status" aria-live="polite"></p>
+        <ul id="list-errors" class="text-danger mt-2 mb-0" hidden></ul>
+      </form>
+    </div></section>
+    <section class="card border-0 shadow-sm mb-4" aria-labelledby="saved-lists-title"><div class="card-body p-4">
+      <h2 id="saved-lists-title" class="h4 mb-3">Lists you can edit</h2>
+      {% if word_lists %}<ul class="list-group list-group-flush">
+        {% for list in word_lists %}<li class="list-group-item px-0 d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <div><strong>{{ list.name }}</strong><span class="text-body-secondary ms-2">{{ list.word_count }} {{ 'word' if list.word_count == 1 else 'words' }}</span></div>
+          <div class="d-flex gap-2"><a class="btn btn-outline-success btn-sm" href="{{ url_for('core.my_word_lists', list_id=list.id) }}">Edit list</a>{% if list.word_count %}<a class="btn btn-outline-success btn-sm" href="{{ url_for('core.game', list_id=list.id) }}">Play list</a>{% endif %}</div>
+        </li>{% endfor %}
+      </ul>{% else %}<p class="text-body-secondary mb-0">Create your first list above, then come back here to edit it.</p>{% endif %}
+    </div></section>
+    <noscript><p class="alert alert-warning">Enable JavaScript to create and edit word lists.</p></noscript>
+  </main>
+  <script type="module" src="{{ url_for('static', filename='dist/word-lists.js') }}"></script>
+</body>
+</html>

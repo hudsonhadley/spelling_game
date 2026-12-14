@@ -1,0 +1,46 @@
+.match-winner-banner {
+  padding: clamp(1.5rem, 5vw, 2.75rem) 1.25rem;
+  border: 2px solid #7ca6dc;
+  border-radius: 0.6rem;
+  background: radial-gradient(circle at top, #294b75, #101d32 80%);
+  color: #fff;
+  text-align: center;
+  box-shadow: 0 0.5rem 1.5rem #070e1d66;
+}
+
+.match-winner-kicker {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.match-winner-stars {
+  margin-bottom: 0.75rem;
+  color: #b9d7ff;
+  font-size: 1.75rem;
+  letter-spacing: 0.35em;
+}
+
+.match-winner-title {
+  margin-bottom: 1rem;
+  color: #c7dfff;
+  font-size: clamp(2.25rem, 7vw, 4rem);
+  font-weight: 900;
+  line-height: 1.1;
+  letter-spacing: 0.025em;
+  overflow-wrap: anywhere;
+  text-transform: uppercase;
+  text-shadow: 0 4px 0 #081220;
+  animation: match-winner-pop 650ms ease-out both;
+}
+
+@keyframes match-winner-pop {
+  from { opacity: 0; transform: scale(0.85) rotate(-3deg); }
+  70% { opacity: 1; transform: scale(1.04) rotate(1deg); }
+  to { opacity: 1; transform: scale(1) rotate(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .match-winner-title { animation: none; }
+}

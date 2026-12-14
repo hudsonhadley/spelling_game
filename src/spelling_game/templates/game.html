@@ -1,15 +1,16 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>Spelling Practice | Spelling Game</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+  <link href="{{ url_for('static', filename='css/terminal.css') }}" rel="stylesheet">
 </head>
-<body class="bg-light">
-  <header class="bg-success text-white py-3">
-    <div class="container d-flex justify-content-between align-items-center"><span class="fs-4 fw-bold">Spelling Game</span><a class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Home and stats</a></div>
+<body class="terminal-theme">
+  <header class="site-header py-3">
+    <div class="container d-flex justify-content-between align-items-center"><a class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Home and stats</a></div>
   </header>
   <main class="container py-5">
     <div class="row justify-content-center">
@@ -21,7 +22,7 @@
         </div>
         <section class="card border-0 shadow-sm rounded-4" aria-labelledby="game-title">
           <div class="card-body p-4 p-md-5">
-            <p class="text-success text-uppercase small fw-bold">Listen. Spell. Learn.</p>
+            <p class="terminal-label">Mission // spell the word</p>
             <h1 class="h2 fw-bold" id="game-title">What word do you hear?</h1>
             <p class="text-body-secondary">Listen to the word, then type its spelling below. Use Play word to hear it again.</p>
             <p class="small text-body-secondary">Keep trying after a wrong guess. Missed words and shown answers return near the end of the set, even if you correct a missed word now. Spell each returning word correctly to finish the set.</p>
@@ -29,9 +30,9 @@
             <audio id="word-audio" preload="auto"></audio>
             <p class="small text-body-secondary" id="audio-status" role="status">Loading your first word...</p>
             <div class="border-start border-success border-4 bg-body-tertiary rounded-end p-3 mb-3" id="definition-box" hidden>
-              <p class="small text-uppercase fw-bold text-success mb-1">Definition <span class="fst-italic fw-normal text-body-secondary text-lowercase" id="part-of-speech"></span></p>
+              <div class="d-flex justify-content-between align-items-center gap-3 mb-2"><p class="small text-uppercase fw-bold text-success mb-0">Definition <span class="fst-italic fw-normal text-body-secondary text-lowercase" id="part-of-speech"></span></p><span class="badge text-bg-success"><span id="letter-count"></span> letters</span></div>
               <ol class="mb-1 ps-3" id="definitions"></ol>
-              <p class="small text-body-secondary mb-0"><span id="letter-count"></span> letters &middot; definitions from Merriam-Webster</p>
+              <p class="small text-body-secondary mb-0">Definitions from Merriam-Webster</p>
             </div>
             <form id="spelling-form">
               <label class="form-label fw-semibold" for="answer">Your spelling</label>

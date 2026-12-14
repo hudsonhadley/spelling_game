@@ -53,6 +53,14 @@ def inject_current_user():
     return {"current_user": get_current_user(), "ADMIN": ADMIN, "PLAYER": PLAYER}
 
 
+def can_edit_word_list(user, word_list):
+    """Creators edit their lists; admins also maintain lists predating ownership."""
+    return user is not None and (
+        word_list["owner_id"] == user["id"]
+        or (word_list["owner_id"] is None and user["role"] == ADMIN)
+    )
+
+
 def _is_safe_next(target: str | None) -> bool:
     """Only allow redirects to paths on this site (prevents open redirects)."""
     if not target or not target.startswith("/"):
@@ -76,7 +84,8 @@ def login_required(view):
     def wrapped(*args, **kwargs):
         if get_current_user() is None:
             flash("Please log in to continue.", "warning")
-            return redirect(url_for("auth.login", next=request.path))
+            destination = request.full_path if request.query_string else request.path
+            return redirect(url_for("auth.login", next=destination))
         return view(*args, **kwargs)
 
     return wrapped

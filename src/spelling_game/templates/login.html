@@ -1,24 +1,25 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Log in | Spelling Game</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+  <link href="{{ url_for('static', filename='css/terminal.css') }}" rel="stylesheet">
 </head>
-<body class="bg-light">
+<body class="terminal-theme">
   <main class="container min-vh-100 d-flex align-items-center justify-content-center py-4">
-    <div class="row g-0 rounded-4 overflow-hidden shadow bg-white w-100 col-lg-10">
-      <section class="col-md-5 bg-success text-white p-4 p-lg-5 d-flex flex-column justify-content-center" aria-labelledby="welcome-title">
-        <p class="text-uppercase fw-bold small mb-4">Spelling Game</p>
+    <div class="terminal-auth row g-0 rounded-4 overflow-hidden shadow bg-white w-100 col-lg-10">
+      <section class="col-md-5 terminal-welcome text-white p-4 p-lg-5 d-flex flex-column justify-content-center" aria-labelledby="welcome-title">
+        <p class="terminal-label mb-4"><a class="text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a> // access</p>
         <div class="d-flex gap-2 mb-4" aria-hidden="true">
           <span class="badge bg-light text-success fs-3 p-3">W</span>
           <span class="badge bg-light text-success fs-3 p-3">O</span>
           <span class="badge bg-light text-success fs-3 p-3">R</span>
           <span class="badge bg-light text-success fs-3 p-3">D</span>
         </div>
-        <h1 id="welcome-title" class="display-5 fw-bold mb-3">Big words.<br>Small steps.</h1>
-        <p class="mb-0">A little practice goes a long way. Make room for new words, fresh challenges, and your next spelling win.</p>
+        <h1 id="welcome-title" class="display-5 fw-bold mb-3">Access your<br>next level.</h1>
+        <p class="text-body-secondary mb-0">Sign in, choose your challenge, and put your spelling skills to work.</p>
       </section>
 
       <section class="col-md-7 p-4 p-lg-5" aria-label="Your account">

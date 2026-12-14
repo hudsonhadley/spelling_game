@@ -8,6 +8,7 @@ import * as storage from "./storage.js";
 import { PracticeRound } from "./practice-round.js";
 
 const ROUND_LENGTH = 8;
+const MISSED_WORD_LIMIT = 25;
 const DIFFICULTIES = ["easy", "medium", "hard"];
 
 interface WordPrompt {
@@ -17,11 +18,13 @@ interface WordPrompt {
   definitions: string[];
   part_of_speech: string | null;
   audio_url: string | null;
+  list_name?: string;
 }
 
 interface RoundOver {
   done: true;
   available: number;
+  list_name?: string;
 }
 
 interface AnswerResult {
@@ -70,11 +73,17 @@ const els = {
 const csrfToken =
   document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? "";
 
-const requested = new URLSearchParams(window.location.search).get("difficulty") ?? "";
+const searchParams = new URLSearchParams(window.location.search);
+const listId = searchParams.get("list_id");
+const missedPractice = searchParams.get("practice") === "missed";
+const requested = searchParams.get("difficulty") ?? "";
 const difficulty = DIFFICULTIES.includes(requested) ? requested : "easy";
+let practiceName = missedPractice ? "Recent missed words" : listId !== null ? "Word list" : difficulty;
 
 // ---- game state ----------------------------------------------------------
-const round = new PracticeRound<WordPrompt>(ROUND_LENGTH);
+const round = new PracticeRound<WordPrompt>(
+  missedPractice ? MISSED_WORD_LIMIT : listId !== null ? Number.MAX_SAFE_INTEGER : ROUND_LENGTH,
+);
 let current: WordPrompt | null = null;
 let reviewing = false;
 let resolved = false; // this turn is finished; a missed word still needs a later retry
@@ -150,8 +159,8 @@ function clearFeedback(): void {
 
 function updateRoundLabel(): void {
   els.round.textContent = reviewing
-    ? `${difficulty} - Review word`
-    : `${difficulty} - Word ${round.askedIds.length} of ${round.total}`;
+    ? `${practiceName} - Review word`
+    : `${practiceName} - Word ${round.askedIds.length} of ${round.total}`;
   els.score.textContent = String(round.score);
   els.total.textContent = String(round.total);
 }
@@ -259,7 +268,7 @@ function finishRound(): void {
   stopAudio();
   updateRoundLabel();
   els.title.textContent = "Practice complete!";
-  els.round.textContent = `${difficulty} - Set complete`;
+  els.round.textContent = `${practiceName} - Set complete`;
   els.definitionBox.hidden = true;
   showFeedback(
     `You spelled all ${round.total} words correctly! Every word in this set is now mastered.`,
@@ -308,9 +317,15 @@ async function loadNextWord(): Promise<void> {
       return;
     }
 
-    const params = new URLSearchParams({ difficulty, exclude: round.askedIds.join(",") });
+    const params = new URLSearchParams({ exclude: round.askedIds.join(",") });
+    if (missedPractice) {
+      params.set("practice", "missed");
+    } else {
+      params.set(listId !== null ? "list_id" : "difficulty", listId ?? difficulty);
+    }
     const next = await api<WordPrompt | RoundOver>(`/api/game/word?${params}`);
 
+    if (next.list_name) practiceName = next.list_name;
     round.setAvailable(next.available);
     if ("done" in next) {
       round.endNewWords();
@@ -320,9 +335,12 @@ async function loadNextWord(): Promise<void> {
       } else if (round.askedIds.length === 0) {
         complete = true;
         updateRoundLabel();
-        els.round.textContent = `${difficulty} - No words`;
-        els.title.textContent = "No words available";
-        els.audioStatus.textContent = "There are no words at this difficulty yet.";
+        els.round.textContent = `${practiceName} - No words`;
+        const noMisses = missedPractice && next.available === 0;
+        els.title.textContent = noMisses ? "No missed words yet" : "No words available";
+        els.audioStatus.textContent = noMisses
+          ? "This list fills up automatically as you miss words. Try a difficulty or another word list first!"
+          : "There are no words available in this practice set yet.";
         els.nextButton.textContent = "Try again";
         els.nextButton.disabled = false;
       } else {

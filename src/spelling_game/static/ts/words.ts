@@ -1,11 +1,15 @@
-import * as library from "./word-library.js";
-
 interface LibraryWord {
   id: number;
   word: string;
-  difficulty: "easy" | "medium" | "hard";
+  difficulty: "easy" | "medium" | "hard" | null;
+  list_ids: number[];
   has_recording: boolean;
   audio_url: string;
+}
+
+interface WordList {
+  id: number;
+  name: string;
 }
 
 interface SaveResponse {
@@ -36,8 +40,6 @@ const saveButton = byId<HTMLButtonElement>("save-word");
 const filter = byId<HTMLSelectElement>("filter");
 const wordList = byId<HTMLTableSectionElement>("word-list");
 const status = byId<HTMLParagraphElement>("status");
-const manager = byId<HTMLDivElement>("manager");
-const accessNotice = byId<HTMLDivElement>("access-notice");
 
 const csrfToken = document.querySelector<HTMLMetaElement>(
   'meta[name="csrf-token"]',
@@ -49,6 +51,10 @@ if (!csrfToken) {
 
 const builtInWords: LibraryWord[] = JSON.parse(
   page.dataset.words ?? "[]",
+);
+
+const namedLists: WordList[] = JSON.parse(
+  page.dataset.wordLists ?? "[]",
 );
 
 function errorMessage(error: unknown): string {
@@ -94,22 +100,27 @@ function playAudio(url: string): Promise<void> {
 }
 
 function render(): void {
-  const admin = library.isAdmin();
-
-  manager.hidden = !admin;
-  accessNotice.hidden = admin;
   wordList.replaceChildren();
 
-  if (!admin) return;
-
   const words = builtInWords.filter(
-    item => filter.value === "all" || item.difficulty === filter.value,
+    item => filter.value === "all" || (filter.value.startsWith("list:")
+      ? item.list_ids.includes(Number(filter.value.slice(5)))
+      : item.difficulty === filter.value),
   );
 
   for (const item of words) {
     const row = document.createElement("tr");
+    const locations = namedLists
+      .filter(list => item.list_ids.includes(list.id))
+      .map(list => list.name);
 
-    for (const text of [item.word, item.difficulty]) {
+    if (item.difficulty) {
+      locations.unshift(
+        item.difficulty.charAt(0).toUpperCase() + item.difficulty.slice(1),
+      );
+    }
+
+    for (const text of [item.word, locations.join(", ") || "No list"]) {
       const cell = document.createElement("td");
       cell.textContent = text;
       row.append(cell);
@@ -249,3 +260,5 @@ window.addEventListener("pageshow", render);
 window.addEventListener("storage", render);
 
 render();
+
+export {};

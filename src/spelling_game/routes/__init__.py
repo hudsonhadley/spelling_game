@@ -13,7 +13,7 @@ api_bp = Blueprint("api", __name__, url_prefix="/api")
 # Imported last, after the blueprints exist: importing these modules runs their
 # @<blueprint>.route decorators, which attach the views. They must be imported
 # before the blueprints are registered on the app.
-from . import api, auth, core  # noqa: E402,F401
+from . import api, auth, core, multiplayer  # noqa: E402,F401
 
 def register_blueprints(app: Flask) -> None:
     app.register_blueprint(core_bp)

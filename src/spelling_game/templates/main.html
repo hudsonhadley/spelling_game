@@ -1,63 +1,76 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Home | Spelling Game</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous">
+  <link href="{{ url_for('static', filename='css/terminal.css') }}" rel="stylesheet">
 </head>
-<body class="bg-light">
-  <header class="bg-success text-white py-3"><div class="container d-flex justify-content-between align-items-center"><span class="fs-4 fw-bold">Spelling Game</span>{% if current_user %}<div class="d-flex align-items-center gap-3"><span>{{ current_user.username }}</span><form method="post" action="{{ url_for('auth.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light btn-sm" type="submit">Log out</button></form></div>{% else %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('auth.login') }}">Log in / Sign up</a>{% endif %}</div></header>
+<body class="terminal-theme">
+  <header class="site-header py-3"><div class="container d-flex justify-content-between align-items-center"><a class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a>{% if current_user %}<div class="d-flex align-items-center gap-3"><span>{{ current_user.username }}</span><form method="post" action="{{ url_for('auth.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light btn-sm" type="submit">Log out</button></form></div>{% else %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('auth.login') }}">Log in / Sign up</a>{% endif %}</div></header>
   <main class="container py-5">
-    <section class="bg-white rounded-4 shadow-sm p-4 p-md-5 mb-4">
-      <p class="text-success text-uppercase small fw-bold">A little practice, every day</p>
-      <h1 class="display-5 fw-bold">Ready for your next word?</h1>
-      <p class="text-body-secondary mb-0">Choose a difficulty, listen closely, and put your spelling to the test.</p>
-    </section>
-    <section class="mb-5" aria-labelledby="difficulty-title">
-      <h2 id="difficulty-title" class="h4 mb-3">Choose your difficulty</h2>
-      <div class="row g-3">
-        <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-4 d-flex flex-column"><span class="badge text-bg-success align-self-start mb-3">Easy</span><h3 class="h5">Start small</h3><p class="text-body-secondary">Short, familiar words to build your confidence.</p><a class="btn btn-success mt-auto" href="{{ url_for('core.game', difficulty='easy') }}">Play easy</a></div></div></div>
-        <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-4 d-flex flex-column"><span class="badge text-bg-warning align-self-start mb-3">Medium</span><h3 class="h5">Find your rhythm</h3><p class="text-body-secondary">Everyday words with a little more challenge.</p><a class="btn btn-success mt-auto" href="{{ url_for('core.game', difficulty='medium') }}">Play medium</a></div></div></div>
-        <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-4 d-flex flex-column"><span class="badge text-bg-danger align-self-start mb-3">Hard</span><h3 class="h5">Stretch your skills</h3><p class="text-body-secondary">Longer words and tricky spellings to master.</p><a class="btn btn-success mt-auto" href="{{ url_for('core.game', difficulty='hard') }}">Play hard</a></div></div></div>
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+      <p class="alert alert-{{ category }}" role="status">{{ message }}</p>
+    {% endfor %}
+    <section class="terminal-window terminal-hero mb-4">
+      <div class="terminal-window-bar"><span class="terminal-window-lights" aria-hidden="true"><span></span><span></span><span></span></span><span>spelling_game / play</span><span class="text-success">READY</span></div>
+      <div class="terminal-hero-content">
+        <p class="terminal-label">Your next spelling mission</p>
+        <h1 class="fw-bold">Ready to crack<br>the next word?<span class="terminal-cursor" aria-hidden="true">_</span></h1>
+        <p class="terminal-intro text-body-secondary mb-0 mt-3">Run a solo challenge or link up with a friend. Listen, spell, and level up.</p>
       </div>
     </section>
+    <section class="card border-0 shadow-sm mb-4" aria-labelledby="multiplayer-title"><div class="card-body p-4 d-sm-flex align-items-center justify-content-between gap-4">
+      <div><h2 id="multiplayer-title" class="h4">Play with a friend</h2><p class="text-body-secondary mb-3 mb-sm-0">Two players, the same words, one try each. Compare scores when you both finish.</p></div>
+      <a class="btn btn-success flex-shrink-0" href="{{ url_for('core.multiplayer') }}">Two-player mode</a>
+    </div></section>
+    <section class="card border-0 shadow-sm mb-4" aria-labelledby="lists-title"><div class="card-body p-4">
+      <h2 id="lists-title" class="h4 mb-3">Play</h2>
+      <p><a class="btn btn-outline-success btn-sm" href="{{ url_for('core.my_word_lists') }}">My word lists</a></p>
+      <form action="{{ url_for('core.play') }}" method="get" class="row g-3 align-items-end">
+        <div class="col-sm-8 col-lg-9">
+          <label for="practice-list" class="form-label">Choose your words</label>
+          <select id="practice-list" name="selection" class="form-select" aria-describedby="missed-practice-help" required>
+            <option value="" disabled selected>Pick your next challenge</option>
+            <optgroup label="Difficulties">
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </optgroup>
+            <optgroup label="Your practice">
+              <option id="missed-practice-option" value="missed" {% if not missed_word_count %}disabled{% endif %}>Recent missed words ({{ missed_word_count }} {{ 'word' if missed_word_count == 1 else 'words' }})</option>
+            </optgroup>
+            {% if word_lists %}<optgroup label="Word lists">
+              {% for list in word_lists %}<option value="list:{{ list.id }}" {% if not list.word_count %}disabled{% endif %}>{{ list.name }} ({{ list.word_count }} words)</option>{% endfor %}
+            </optgroup>{% endif %}
+          </select>
+        </div>
+        <div class="col-sm-4 col-lg-3"><button class="btn btn-success w-100" type="submit">Play</button></div>
+      </form>
+      <p id="missed-practice-help" class="small text-body-secondary mt-3 mb-0">{% if not current_user %}Log in to build your personal missed-word list.{% elif not missed_word_count %}Miss a word in a game to unlock your personal practice list.{% else %}Practice up to 25 of your most recent missed words.{% endif %}</p>
+      <p class="small text-body-secondary mt-3 mb-0">Pick a difficulty or a word list, then see how many words you can master!</p>
+    </div></section>
     <section aria-labelledby="stats-title" class="mb-4">
       <h2 id="stats-title" class="h4">Your stats</h2>
-      <p class="small text-body-secondary">Completed rounds on this browser. Correct words include successful retries; revealed answers do not count.</p>
+      <p class="small text-body-secondary">Completed solo rounds on this browser.</p>
       <div class="row g-3 text-center">
-        <div class="col-6 col-lg-3"><div class="card border-0 p-3"><strong class="fs-2 text-success" id="rounds">0</strong><span>Rounds played</span></div></div>
-        <div class="col-6 col-lg-3"><div class="card border-0 p-3"><strong class="fs-2 text-success" id="total">0</strong><span>Words practiced</span></div></div>
-        <div class="col-6 col-lg-3"><div class="card border-0 p-3"><strong class="fs-2 text-success" id="correct">0</strong><span>Correct words</span></div></div>
-        <div class="col-6 col-lg-3"><div class="card border-0 p-3"><strong class="fs-2 text-success" id="accuracy">0%</strong><span>Words solved</span></div></div>
+        <div class="col-6"><div class="card border-0 p-3"><strong class="fs-2 text-success" id="rounds">0</strong><span>Rounds played</span></div></div>
+        <div class="col-6"><div class="card border-0 p-3"><strong class="fs-2 text-success" id="total">0</strong><span>Words practiced</span></div></div>
       </div>
+      <button id="show-missed-words" class="btn btn-outline-success mt-3" type="button" aria-expanded="false" aria-controls="missed-history-panel">View recent missed words</button>
+      <section id="missed-history-panel" class="card border-0 shadow-sm mt-3" aria-labelledby="missed-history-title" hidden><div class="card-body p-4">
+        <h3 id="missed-history-title" class="h5">Your recent missed words</h3>
+        <p class="small text-body-secondary">Up to 25 words saved to your account, newest first. Missing a word again moves it to the top.</p>
+        <p id="missed-history-status" class="mb-0" role="status" aria-live="polite"></p>
+        <a id="missed-history-login" class="btn btn-success mt-3" href="{{ url_for('auth.login', next=url_for('core.main')) }}" hidden>Log in to see your words</a>
+        <ol id="missed-history-list" class="list-group list-group-numbered mt-3" hidden></ol>
+        <a id="missed-history-play" class="btn btn-success mt-3" href="{{ url_for('core.play', selection='missed') }}" hidden>Practice these words</a>
+      </div></section>
     </section>
     <section id="admin-tools" class="card border-success mb-4" {% if not current_user or current_user.role != ADMIN %}hidden{% endif %}><div class="card-body d-sm-flex align-items-center justify-content-between gap-3"><div><h2 class="h5">Admin tools</h2><p class="text-body-secondary mb-3 mb-sm-0">Manage practice words and their recordings.</p></div><a class="btn btn-success" href="{{ url_for('core.words') }}">Manage words</a></div></section>
-    <aside class="border-top pt-3">
-      <label for="preview-role" class="form-label small fw-semibold">Preview role</label>
-      <select id="preview-role" class="form-select w-auto"><option value="player">Player</option><option value="admin">Admin</option></select>
-      <p class="small text-body-secondary mt-2">Frontend demo only. Stats, words, and recordings stay in this browser. This role switch is for previewing the interface; real admin permissions require backend authentication.</p>
-      <p id="storage-status" role="status" class="text-danger small"></p>
-    </aside>
-    <noscript><p class="alert alert-warning">Enable JavaScript to load stats and preview admin tools.</p></noscript>
+    <noscript><p class="alert alert-warning">Enable JavaScript to load stats and play the spelling game.</p></noscript>
   </main>
-  <script type="module">
-    import * as Spelling from "{{ url_for('static', filename='dist/storage.js') }}";
-
-    function refresh() {
-      const stats = Spelling.stats();
-      for (const key of ['rounds', 'total', 'correct']) document.getElementById(key).textContent = stats[key];
-      document.getElementById('accuracy').textContent = `${stats.total ? Math.round(stats.correct / stats.total * 100) : 0}%`;
-      document.getElementById('admin-tools').hidden = !Spelling.isAdmin();
-      document.getElementById('preview-role').value = Spelling.isAdmin() ? 'admin' : 'player';
-    }
-    document.getElementById('preview-role').addEventListener('change', event => {
-      try { Spelling.save('spelling.role', event.target.value); refresh(); }
-      catch { document.getElementById('storage-status').textContent = 'Browser storage is unavailable. The preview role could not be saved.'; refresh(); }
-    });
-    window.addEventListener('pageshow', refresh);
-    window.addEventListener('storage', refresh);
-    refresh();
-  </script>
+  <script type="module" src="{{ url_for('static', filename='dist/home.js') }}"></script>
 </body>
 </html>
