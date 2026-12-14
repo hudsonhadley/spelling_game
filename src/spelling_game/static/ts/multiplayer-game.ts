@@ -14,7 +14,6 @@ const els = {
   audio: byId<HTMLAudioElement>("match-audio"),
   audioStatus: byId<HTMLElement>("match-audio-status"),
   definition: byId<HTMLElement>("match-definition"),
-  length: byId<HTMLElement>("match-length"),
   form: byId<HTMLFormElement>("match-answer-form"),
   answer: byId<HTMLInputElement>("match-answer"),
   submit: byId<HTMLButtonElement>("match-submit"),
@@ -27,6 +26,11 @@ const els = {
   playerOne: byId<HTMLElement>("results-player-one"),
   playerTwo: byId<HTMLElement>("results-player-two"),
   review: byId<HTMLElement>("match-answer-review"),
+  rematchHost: byId<HTMLFormElement>("rematch-host"),
+  rematchSelection: byId<HTMLSelectElement>("rematch-selection"),
+  rematchStart: byId<HTMLButtonElement>("rematch-start"),
+  rematchGuest: byId<HTMLButtonElement>("rematch-guest"),
+  rematchStatus: byId<HTMLElement>("rematch-status"),
 };
 
 const code = els.page.dataset.roomCode ?? "";
@@ -38,6 +42,7 @@ let revision = 0;
 let pollTimer: number | undefined;
 let playbackAttempt = 0;
 let stopped = false;
+let rematchError: string | null = null;
 
 function showError(error: unknown): void {
   if (error instanceof ApiError && error.status === 401) stopped = true;
@@ -139,6 +144,7 @@ function renderResults(state: Match): void {
 }
 
 function render(state: Match): void {
+  const firstResults = match?.status !== "complete";
   match = state;
   if (state.status === "waiting") {
     stopped = true;
@@ -159,7 +165,8 @@ function render(state: Match): void {
     stopAudio();
     current = null;
     els.status.textContent = "Game complete!";
-    renderResults(state);
+    if (firstResults) renderResults(state);
+    renderRematch(state);
   } else if (!state.prompt) {
     stopAudio();
     current = null;
@@ -172,22 +179,47 @@ function render(state: Match): void {
     current = state.prompt;
     els.progress.textContent = `Word ${current.position + 1} of ${state.total}`;
     els.definition.textContent = current.definition;
-    els.length.textContent = `${current.length} ${current.length === 1 ? "letter" : "letters"}`;
     els.audio.src = current.audio_url;
     els.answer.value = "";
     void playWord();
   }
 }
 
+function renderRematch(state: Match): void {
+  els.rematchHost.hidden = !state.is_host;
+  els.rematchGuest.hidden = state.is_host;
+  const next = state.rematch;
+  if (next?.game_url) {
+    stopped = true;
+    window.location.replace(next.game_url);
+    return;
+  }
+  if (state.is_host ? next?.host_ready : next?.guest_ready) rematchError = null;
+  if (rematchError) {
+    els.rematchStatus.textContent = rematchError;
+    return;
+  }
+  els.rematchStatus.textContent = next?.host_ready
+    ? `${next.selection_name} is ready. ${state.is_host ? 'Waiting for your friend to click Play again.' : 'Click Play again to start the next round.'}`
+    : next?.guest_ready
+      ? state.is_host ? "Your friend is ready! Choose the next word list and start the round." : "Waiting for the host to choose the next words."
+      : state.is_host ? "Choose the next words. Your friend only needs to click Play again." : "Click Play again when you're ready. The host chooses the next words.";
+}
+
 function updateControls(): void {
   els.answer.disabled = busy || current === null;
   els.submit.disabled = busy || current === null;
   els.skip.disabled = busy || current === null;
+  els.rematchSelection.disabled = busy || !!match?.rematch?.host_ready;
+  els.rematchStart.disabled = busy || !!match?.rematch?.host_ready;
+  els.rematchGuest.disabled = busy || !!match?.rematch?.guest_ready;
+  els.rematchStart.textContent = busy && match?.status === "complete" ? "Preparing words..." : "Start next round";
+  els.rematchGuest.textContent = match?.rematch?.guest_ready ? "Ready for the next round" : "Play again";
 }
 
 function schedulePoll(): void {
   window.clearTimeout(pollTimer);
-  if (!stopped && code && match?.status !== "complete") {
+  if (!stopped && code) {
     pollTimer = window.setTimeout(() => void poll(), 2000);
   }
 }
@@ -219,6 +251,8 @@ async function poll(): Promise<void> {
 
 async function run(action: () => Promise<Match>): Promise<void> {
   if (busy) return;
+  rematchError = null;
+  els.error.hidden = true;
   revision += 1;
   const previousPosition = current?.position;
   busy = true;
@@ -230,6 +264,10 @@ async function run(action: () => Promise<Match>): Promise<void> {
     render(state);
   } catch (error) {
     showError(error);
+    if (match?.status === "complete") {
+      rematchError = error instanceof Error ? error.message : "The next round could not be started. Please try again.";
+      els.rematchStatus.textContent = rematchError;
+    }
   } finally {
     busy = false;
     updateControls();
@@ -250,6 +288,17 @@ els.form.addEventListener("submit", (event) => {
   if (answer) submit(answer);
 });
 els.skip.addEventListener("click", () => submit(""));
+els.rematchHost.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (busy || match?.status !== "complete" || !match.is_host || match.rematch?.host_ready) return;
+  const selection = els.rematchSelection.value;
+  const payload = selection.startsWith("list:") ? { list_id: Number(selection.slice(5)) } : { difficulty: selection };
+  void run(() => api(`/api/multiplayer/${code}/rematch`, payload));
+});
+els.rematchGuest.addEventListener("click", () => {
+  if (busy || match?.status !== "complete" || match.is_host || match.rematch?.guest_ready) return;
+  void run(() => api(`/api/multiplayer/${code}/play-again`, {}));
+});
 els.playWord.addEventListener("click", () => void playWord());
 els.audio.addEventListener("ended", () => {
   if (current && els.audio.ended) els.audioStatus.textContent = "Listen again whenever you need.";

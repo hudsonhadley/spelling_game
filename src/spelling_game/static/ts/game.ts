@@ -14,7 +14,6 @@ const DIFFICULTIES = ["easy", "medium", "hard"];
 interface WordPrompt {
   id: number;
   available: number;
-  length: number;
   definitions: string[];
   part_of_speech: string | null;
   audio_url: string | null;
@@ -58,7 +57,6 @@ const els = {
   definitionBox: byId<HTMLElement>("definition-box"),
   partOfSpeech: byId<HTMLElement>("part-of-speech"),
   definitions: byId<HTMLOListElement>("definitions"),
-  letterCount: byId<HTMLElement>("letter-count"),
   form: byId<HTMLFormElement>("spelling-form"),
   answer: byId<HTMLInputElement>("answer"),
   checkButton: byId<HTMLButtonElement>("check-answer"),
@@ -201,7 +199,6 @@ function renderPrompt(prompt: WordPrompt, isReview = false): void {
   resolved = false;
 
   updateRoundLabel();
-  els.letterCount.textContent = String(prompt.length);
   els.partOfSpeech.textContent = prompt.part_of_speech ?? "";
   els.definitions.replaceChildren(
     ...prompt.definitions.map((text) => {
@@ -271,7 +268,9 @@ function finishRound(): void {
   els.round.textContent = `${practiceName} - Set complete`;
   els.definitionBox.hidden = true;
   showFeedback(
-    `You spelled all ${round.total} words correctly! Every word in this set is now mastered.`,
+    missedPractice
+      ? `You finished all ${round.total} words! Words spelled correctly on the first try were removed from your missed-word list.`
+      : `You spelled all ${round.total} words correctly! Every word in this set is now mastered.`,
     "success",
   );
   els.nextButton.textContent = "Play again";
@@ -290,8 +289,12 @@ function finishRound(): void {
     }),
   );
   els.reviewMessage.textContent = missedWords.length
-    ? "You missed or revealed these words, then spelled each one correctly on a later turn."
-    : "You spelled every word correctly on the first try!";
+    ? missedPractice
+      ? "These words stay in your recent missed words for next time. Words spelled correctly on the first try were removed."
+      : "You missed or revealed these words, then spelled each one correctly on a later turn."
+    : missedPractice
+      ? "You spelled every word correctly on the first try and cleared this missed-word set!"
+      : "You spelled every word correctly on the first try!";
   els.missedWords.hidden = missedWords.length === 0;
   els.review.hidden = false;
   saveStats();
@@ -326,7 +329,9 @@ async function loadNextWord(): Promise<void> {
     const next = await api<WordPrompt | RoundOver>(`/api/game/word?${params}`);
 
     if (next.list_name) practiceName = next.list_name;
-    round.setAvailable(next.available);
+    // Correct first attempts shrink the saved history while this set is playing.
+    // Keep this set's original size so the remaining words are still asked.
+    if (!missedPractice || round.askedIds.length === 0) round.setAvailable(next.available);
     if ("done" in next) {
       round.endNewWords();
       const remainingReview = round.takeReview();
@@ -375,13 +380,21 @@ async function checkAnswer(event: SubmitEvent): Promise<void> {
   clearError();
   els.checkButton.disabled = true;
   try {
-    const result = await postJson<AnswerResult>("/api/game/answer", { id: current.id, answer: typed });
+    const result = await postJson<AnswerResult>("/api/game/answer", {
+      id: current.id,
+      answer: typed,
+      ...(missedPractice ? { practice: "missed", had_mistake: reviewing || round.hasPendingReview(current.id) } : {}),
+    });
     if (result.correct) {
       round.recordAttempt(current, true, result.word);
       showFeedback(
         round.hasPendingReview(current.id)
           ? "Correct! This word will still come back later because you missed it on this turn."
-          : "Correct! You have mastered this word.",
+          : missedPractice
+            ? reviewing
+              ? "Correct! This word stays in your missed-word list for next time because you missed it earlier in this set."
+              : "Correct! This word was removed from your missed-word list."
+            : "Correct! You have mastered this word.",
         "success",
       );
       finishWord(1200);

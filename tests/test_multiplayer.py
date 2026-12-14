@@ -70,6 +70,20 @@ class MultiplayerTests(unittest.TestCase):
                 "SELECT spelling FROM multiplayer_words WHERE code = ? ORDER BY position", (code,),
             )]
 
+    def completed_game(self):
+        code = self.create()["code"]
+        self.assertEqual(self.join(code).status_code, 200)
+        for player in [0, 1]:
+            for position in range(len(self.words(code))):
+                self.answer(code, position, "wrong", player)
+        self.assertEqual(self.state(code).get_json()["status"], "complete")
+        return code
+
+    def next_code(self, code):
+        with self.app.app_context(), game_database() as db:
+            row = db.execute("SELECT next_code FROM multiplayer_rematches WHERE previous_code = ?", (code,)).fetchone()
+        return row["next_code"] if row else None
+
     def assert_hidden(self, value):
         if isinstance(value, dict):
             for forbidden in ["score", "correct", "word", "spelling", "answers", "id", "user_id"]:
@@ -93,6 +107,9 @@ class MultiplayerTests(unittest.TestCase):
         guest = self.join(code.lower()).get_json()
         self.assertEqual(guest["status"], "playing")
         host = self.state(code).get_json()
+        self.assertTrue(host["is_host"])
+        self.assertFalse(guest["is_host"])
+        self.assertNotIn("length", host["prompt"])
         self.assertEqual(host["prompt"], guest["prompt"])
         self.assertEqual([p["is_you"] for p in host["players"]], [True, False])
         self.assertEqual([p["is_you"] for p in guest["players"]], [False, True])
@@ -214,7 +231,9 @@ class MultiplayerTests(unittest.TestCase):
             self.assertEqual(game.status_code, 200)
             html = game.get_data(as_text=True)
             self.assertIn('id="match-answer-form"', html)
-            self.assertIn('id="match-length"', html)
+            self.assertNotIn('id="match-length"', html)
+            self.assertIn('id="rematch-host"', html)
+            self.assertIn('id="rematch-guest"', html)
             self.assertNotIn('id="invite-link"', html)
             self.assertNotIn('id="room-code"', html)
             self.assertNotIn('id="create-match"', html)
@@ -282,6 +301,175 @@ class MultiplayerTests(unittest.TestCase):
             self.assertEqual(self.create()["code"], "ABCD")
             self.assertEqual(self.create()["code"], "WXYZ")
         self.assertEqual(self.state("ABCD").get_json()["total"], 3)
+
+    def test_private_lists_allow_invited_matches_but_only_the_owner_can_select_them(self):
+        with self.app.app_context(), game_database() as db:
+            db.execute("""
+                INSERT INTO words (spelling, definition, recording_audio, recording_mimetype)
+                VALUES ('quasar', 'A distant bright object', ?, 'audio/mpeg')
+            """, (b"private-word-audio",))
+        own = self.post(0, "/api/word-lists", {"name": "Host personal words", "words": ["quasar"]})
+        self.assertEqual(own.status_code, 201)
+        own_id = own.get_json()["id"]
+        guest_list = self.post(1, "/api/word-lists", {"name": "Guest personal words", "words": ["candle"]})
+        self.assertEqual(guest_list.status_code, 201)
+        guest_id = guest_list.get_json()["id"]
+        for player in (1, 2):
+            self.assertEqual(self.post(player, "/api/multiplayer", {"list_id": own_id}).status_code, 404)
+        code = self.create({"list_id": own_id})["code"]
+        self.assertEqual(self.join(code).status_code, 200)
+        for player, visible_id, hidden_id in ((0, own_id, guest_id), (1, guest_id, own_id)):
+            for path in ("/", f"/multiplayer/{code}/play"):
+                html = self.clients[player].get(path).get_data(as_text=True)
+                self.assertIn(f'<option value="list:{visible_id}"', html)
+                self.assertNotIn(f'<option value="list:{hidden_id}"', html)
+            prompt = self.state(code, player).get_json()["prompt"]
+            self.assertEqual(self.clients[player].get(prompt["audio_url"]).data, b"private-word-audio")
+            self.assertEqual(self.answer(code, 0, "wrong", player).status_code, 200)
+        # An invite shares the match, not independent access to the saved list.
+        self.assertEqual(self.clients[1].get(f"/api/game/word?list_id={own_id}").status_code, 404)
+        missed = self.clients[1].get("/api/game/word?practice=missed").get_json()
+        self.assertEqual(self.clients[1].get(missed["audio_url"]).data, b"private-word-audio")
+        self.assertEqual(self.post(0, f"/api/multiplayer/{code}/rematch", {"list_id": guest_id}).status_code, 404)
+        self.assertIsNone(self.next_code(code))
+        self.assertEqual(self.post(0, f"/api/multiplayer/{code}/rematch", {"list_id": own_id}).status_code, 201)
+        ready = self.post(1, f"/api/multiplayer/{code}/play-again").get_json()
+        self.assertEqual(ready["rematch"]["game_url"], f"/multiplayer/{self.next_code(code)}/play")
+        self.assertEqual(self.state(self.next_code(code), 1).get_json()["status"], "playing")
+
+    def test_host_prepares_a_new_list_and_the_guest_joins_with_one_click(self):
+        code = self.completed_game()
+        original_scores = self.state(code).get_json()["players"]
+        with self.app.app_context(), game_database() as db:
+            list_id = db.execute("INSERT INTO word_lists (name) VALUES ('Next challenge')").lastrowid
+            for position, row in enumerate(db.execute("SELECT id FROM words WHERE spelling IN ('apple', 'candle')").fetchall()):
+                db.execute("INSERT INTO word_list_words VALUES (?, ?, ?)", (list_id, row["id"], position))
+        response = self.post(0, f"/api/multiplayer/{code}/rematch", {"list_id": list_id})
+        self.assertEqual(response.status_code, 201)
+        next_code = self.next_code(code)
+        self.assertNotEqual(next_code, code)
+        self.assertEqual(response.get_json()["rematch"], {
+            "host_ready": True, "guest_ready": False, "selection_name": "Next challenge", "game_url": None,
+        })
+        waiting = self.state(next_code).get_json()
+        self.assertEqual(waiting["status"], "waiting")
+        self.assertEqual(waiting["total"], 2)
+        self.assertEqual(self.join(next_code, 2).status_code, 403, "a third player cannot take the guest's place")
+        self.assertEqual(self.state(next_code, 1).status_code, 403)
+        with self.app.app_context():
+            init_game_database()
+        self.assertTrue(self.state(code).get_json()["rematch"]["host_ready"])
+        response = self.post(1, f"/api/multiplayer/{code}/play-again")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["rematch"]["game_url"], f"/multiplayer/{next_code}/play")
+        host, guest = [self.state(next_code, player).get_json() for player in [0, 1]]
+        self.assertEqual(host["status"], "playing")
+        self.assertEqual(host["prompt"], guest["prompt"])
+        self.assertEqual(host["answered"], 0)
+        self.assertEqual(guest["answered"], 0)
+        self.assertTrue(host["is_host"])
+        self.assertFalse(guest["is_host"])
+        self.assert_hidden(host)
+        self.assertCountEqual(self.words(next_code), ["apple", "candle"])
+        self.assertEqual(self.state(code).get_json()["players"], original_scores)
+        # Retrying either request must keep the same round and its progress.
+        self.answer(next_code, 0, "wrong")
+        self.assertEqual(self.post(0, f"/api/multiplayer/{code}/rematch", {"difficulty": "hard"}).status_code, 200)
+        self.assertEqual(self.post(1, f"/api/multiplayer/{code}/play-again").status_code, 200)
+        self.assertEqual(self.next_code(code), next_code)
+        self.assertEqual(self.state(next_code).get_json()["answered"], 1)
+
+    def test_guest_can_get_ready_first_and_rematches_can_continue_for_multiple_rounds(self):
+        code = self.completed_game()
+        # A saved list keeps the restart check independent of newly seeded words
+        # that would require a real dictionary key in this offline test.
+        with self.app.app_context(), game_database() as db:
+            list_id = db.execute("INSERT INTO word_lists (name) VALUES ('Replay words')").lastrowid
+            for position, row in enumerate(db.execute("SELECT id FROM words ORDER BY id").fetchall()):
+                db.execute("INSERT INTO word_list_words VALUES (?, ?, ?)", (list_id, row["id"], position))
+        response = self.post(1, f"/api/multiplayer/{code}/play-again")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["rematch"]["guest_ready"])
+        self.assertFalse(response.get_json()["rematch"]["host_ready"])
+        with self.app.app_context():
+            init_game_database()
+        response = self.post(0, f"/api/multiplayer/{code}/rematch", {"list_id": list_id})
+        self.assertEqual(response.status_code, 201)
+        next_code = self.next_code(code)
+        self.assertEqual(response.get_json()["rematch"]["game_url"], f"/multiplayer/{next_code}/play")
+        self.assertEqual(self.state(next_code, 1).get_json()["status"], "playing")
+        for player in [0, 1]:
+            for position in range(len(self.words(next_code))):
+                self.answer(next_code, position, "wrong", player)
+        next_results = self.state(next_code).get_json()
+        self.assertFalse(next_results["rematch"]["guest_ready"])
+        self.assertFalse(next_results["rematch"]["host_ready"])
+        self.assertEqual(self.post(0, f"/api/multiplayer/{next_code}/rematch", {"list_id": list_id}).status_code, 201)
+        self.assertEqual(self.post(1, f"/api/multiplayer/{next_code}/play-again").status_code, 200)
+        self.assertEqual(self.state(self.next_code(next_code), 1).get_json()["status"], "playing")
+
+    def test_rematches_require_finished_games_the_original_host_and_the_original_guest(self):
+        code = self.create()["code"]
+        self.join(code)
+        self.assertEqual(self.post(0, f"/api/multiplayer/{code}/rematch").status_code, 409)
+        self.assertEqual(self.post(1, f"/api/multiplayer/{code}/play-again").status_code, 409)
+        for player in [0, 1]:
+            for position in range(3):
+                self.answer(code, position, "wrong", player)
+        self.assertEqual(self.post(1, f"/api/multiplayer/{code}/rematch").status_code, 403)
+        self.assertEqual(self.post(0, f"/api/multiplayer/{code}/play-again").status_code, 403)
+        for action in ["rematch", "play-again"]:
+            self.assertEqual(self.post(2, f"/api/multiplayer/{code}/{action}").status_code, 403)
+            self.assertEqual(self.post(0, f"/api/multiplayer/1234/{action}").status_code, 400)
+            self.assertEqual(self.clients[0].post(f"/api/multiplayer/{code}/{action}", json={}).status_code, 400)
+        anonymous = self.app.test_client()
+        html = anonymous.get("/login").get_data(as_text=True)
+        token = re.search(r'name="login-csrf_token"[^>]*value="([^"]+)"', html).group(1)
+        for action in ["rematch", "play-again"]:
+            response = anonymous.post(f"/api/multiplayer/{code}/{action}", json={}, headers={"X-CSRFToken": token})
+            self.assertEqual(response.status_code, 401)
+        self.assertIsNone(self.next_code(code))
+
+    def test_failed_rematch_preparation_keeps_old_results_and_does_not_publish_a_new_game(self):
+        code = self.completed_game()
+        old_results = self.state(code).get_json()
+        self.assertEqual(self.post(0, f"/api/multiplayer/{code}/rematch", {"list_id": 9999}).status_code, 404)
+        with self.app.app_context(), game_database() as db:
+            db.execute("UPDATE words SET definition = NULL, recording_audio = NULL")
+        with patch("spelling_game.dictionary.lookup", side_effect=dictionary.DictionaryNotConfigured("Missing key")):
+            self.assertEqual(self.post(0, f"/api/multiplayer/{code}/rematch").status_code, 503)
+        self.assertEqual(self.state(code).get_json(), old_results)
+        self.assertIsNone(self.next_code(code))
+        with self.app.app_context(), game_database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM multiplayer_games").fetchone()[0], 1)
+
+    def test_concurrent_rematch_requests_publish_one_game_and_one_guest_seat(self):
+        code = self.completed_game()
+
+        def clone(player):
+            client = self.app.test_client()
+            with self.clients[player].session_transaction() as source:
+                saved = dict(source)
+            with client.session_transaction() as target:
+                target.update(saved)
+            return client
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = list(executor.map(lambda client: client.post(
+                f"/api/multiplayer/{code}/rematch", json={"difficulty": "easy"},
+                headers={"X-CSRFToken": self.tokens[0]},
+            ).status_code, [self.clients[0], clone(0)]))
+        self.assertEqual(sorted(statuses), [200, 201])
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = list(executor.map(lambda client: client.post(
+                f"/api/multiplayer/{code}/play-again", json={},
+                headers={"X-CSRFToken": self.tokens[1]},
+            ).status_code, [self.clients[1], clone(1)]))
+        self.assertEqual(statuses, [200, 200])
+        with self.app.app_context(), game_database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM multiplayer_games").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM multiplayer_rematches").fetchone()[0], 1)
+        self.assertEqual(len(self.state(self.next_code(code)).get_json()["players"]), 2)
 
     def test_validation_authentication_and_csrf(self):
         anonymous = self.app.test_client()

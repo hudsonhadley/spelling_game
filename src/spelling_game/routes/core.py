@@ -2,7 +2,7 @@
 
 from flask import abort, flash, redirect, render_template, request, url_for
 
-from spelling_game.db import game_database, get_missed_word_count, get_word_lists, parse_list_id
+from spelling_game.db import WORD_ACCESS, game_database, get_missed_word_count, get_recent_missed_words, get_word_list, get_word_lists, parse_list_id
 from spelling_game.routes import core_bp
 from spelling_game.routes.auth import ADMIN, admin_required, can_edit_word_list, get_current_user, login_required
 from spelling_game.word_bank import DIFFICULTIES
@@ -12,11 +12,13 @@ from spelling_game.word_bank import DIFFICULTIES
 def main():
     """Public home page."""
     user = get_current_user()
+    missed_words = get_recent_missed_words(user["id"] if user else None)
     return render_template(
         "main.html",
-        word_lists=get_word_lists(),
-        missed_word_count=get_missed_word_count(user["id"] if user else None),
-    )
+        word_lists=get_word_lists(user_id=user["id"] if user else None),
+        missed_word_count=len(missed_words),
+        recent_missed_words=missed_words,
+    ), {"Cache-Control": "no-store"}
 
 
 def _empty_missed_practice_redirect():
@@ -27,6 +29,7 @@ def _empty_missed_practice_redirect():
 @core_bp.get("/play")
 def play():
     """Start the selected difficulty or named list from the home page."""
+    user = get_current_user()
     selection = request.args.get("selection", "")
     if selection in DIFFICULTIES:
         destination = url_for("core.game", difficulty=selection)
@@ -37,12 +40,11 @@ def play():
         if list_id is None:
             abort(400)
         with game_database() as db:
-            if db.execute("SELECT id FROM word_lists WHERE id = ?", (list_id,)).fetchone() is None:
+            if get_word_list(db, list_id, user["id"] if user else None) is None:
                 abort(404)
         destination = url_for("core.game", list_id=list_id)
     else:
         abort(400)
-    user = get_current_user()
     if user is None:
         return redirect(url_for("auth.login", next=destination))
     if selection == "missed" and not get_missed_word_count(user["id"]):
@@ -64,7 +66,7 @@ def game():
         if list_id is None:
             abort(400)
         with game_database() as db:
-            if db.execute("SELECT id FROM word_lists WHERE id = ?", (list_id,)).fetchone() is None:
+            if get_word_list(db, list_id, get_current_user()["id"]) is None:
                 abort(404)
     return render_template("game.html")
 
@@ -102,17 +104,23 @@ def my_word_lists(list_id=None):
 @admin_required
 def words():
     """Word list management. Admins only."""
+    user = get_current_user()
     with game_database() as db:
-        rows = db.execute("""
+        rows = db.execute(f"""
             SELECT
                 id,
                 spelling AS word,
                 difficulty,
                 recording_audio IS NOT NULL AS has_recording
             FROM words
+            WHERE {WORD_ACCESS}
             ORDER BY id
-        """).fetchall()
-        memberships = db.execute("SELECT list_id, word_id FROM word_list_words").fetchall()
+        """, {"user_id": user["id"]}).fetchall()
+        memberships = db.execute("""
+            SELECT members.list_id, members.word_id FROM word_list_words AS members
+            JOIN word_lists AS lists ON lists.id = members.list_id
+            WHERE lists.is_shared = 1 OR lists.owner_id = ?
+        """, (user["id"],)).fetchall()
     list_ids = {}
     for member in memberships:
         list_ids.setdefault(member["word_id"], []).append(member["list_id"])
@@ -135,8 +143,8 @@ def words():
     return render_template(
         "words.html",
         built_in_words=built_in_words,
-        word_lists=get_word_lists(),
+        word_lists=get_word_lists(user_id=user["id"]),
         editable_list_ids={word_list["id"] for word_list in get_word_lists(
             owner_id=get_current_user()["id"], include_unowned=True,
         )},
-    )
+    ), {"Cache-Control": "no-store"}

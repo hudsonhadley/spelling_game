@@ -26,12 +26,12 @@
         <audio id="match-audio" preload="auto"></audio>
         <p id="match-audio-status" class="small text-body-secondary" role="status"></p>
         <div class="border-start border-success border-4 bg-body-tertiary p-3 mb-3">
-          <div class="d-flex justify-content-between align-items-center gap-3 mb-2"><p class="small text-uppercase fw-bold text-success mb-0">Definition</p><span id="match-length" class="badge text-bg-success"></span></div>
+          <p class="small text-uppercase fw-bold text-success mb-2">Definition</p>
           <p id="match-definition" class="mb-0"></p>
         </div>
         <form id="match-answer-form">
           <label for="match-answer" class="form-label fw-semibold">Your spelling</label>
-          <input id="match-answer" class="form-control form-control-lg" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="100" required aria-describedby="match-answer-help match-length">
+          <input id="match-answer" class="form-control form-control-lg" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="100" required aria-describedby="match-answer-help">
           <p id="match-answer-help" class="small text-body-secondary mt-2">One answer per word. Scores and spellings appear when both players finish. Missed words do not return.</p>
           <button id="match-submit" class="btn btn-dark w-100" type="submit">Submit answer</button>
         </form>
@@ -47,11 +47,26 @@
         <p>Both players have finished. See each player's score and missed words below.</p>
         <div id="match-scores" class="row g-3 mb-4"></div>
         <details class="mb-4"><summary class="fw-semibold mb-3">Compare every answer</summary><div class="table-responsive"><table class="table align-middle"><caption>One point per correct word. Skipped words score zero.</caption><thead><tr><th scope="col">Correct spelling</th><th id="results-player-one" scope="col"></th><th id="results-player-two" scope="col"></th></tr></thead><tbody id="match-answer-review"></tbody></table></div></details>
-        <a class="btn btn-success" href="{{ url_for('core.multiplayer') }}">Create or join another game</a>
+        <section class="border-top pt-4 mt-4" aria-labelledby="rematch-title">
+          <h3 id="rematch-title" class="h5">Play another round</h3>
+          <form id="rematch-host" hidden>
+            <label for="rematch-selection" class="form-label">Choose the next words</label>
+            <select id="rematch-selection" class="form-select mb-3">
+              <optgroup label="Difficulty (up to 8 words)">
+                <option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option>
+              </optgroup>
+              {% if word_lists %}<optgroup label="Word lists">{% for list in word_lists %}<option value="list:{{ list.id }}" {% if not list.word_count %}disabled{% endif %}>{{ list.name }} ({{ list.word_count }} words)</option>{% endfor %}</optgroup>{% endif %}
+            </select>
+            <button id="rematch-start" class="btn btn-success" type="submit">Start next round</button>
+          </form>
+          <button id="rematch-guest" class="btn btn-success" type="button" hidden>Play again</button>
+          <p id="rematch-status" class="small text-body-secondary mt-3 mb-0" role="status" aria-live="polite"></p>
+        </section>
+        <a class="btn btn-outline-success mt-3" href="{{ url_for('core.multiplayer') }}">Play with someone else</a>
       </div></section>
       <noscript><p class="alert alert-warning mt-4">Enable JavaScript to play a two-player game.</p></noscript>
     </div></div>
   </main>
-  <script type="module" src="{{ url_for('static', filename='dist/multiplayer-game.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='dist/multiplayer-game.js', v='rematches-3') }}"></script>
 </body>
 </html>

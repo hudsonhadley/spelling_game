@@ -38,6 +38,7 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
   const saved = new Map();
   const calls = [];
   const apiFailures = new Map();
+  const missedHistory = new Set(words.map((_, index) => index + 1));
   const timers = new Map();
   let timerId = 0;
   elements.get("word-audio").playError = autoplayError;
@@ -86,11 +87,12 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
           assert.equal(path.searchParams.get("difficulty"), difficulty);
         }
         const excluded = new Set(path.searchParams.get("exclude").split(",").filter(Boolean).map(Number));
-        const id = words.findIndex((_, index) => index < usable && !excluded.has(index + 1)) + 1;
-        if (!id) return Response.json({ done: true, available: words.length });
+        const id = words.findIndex((_, index) => index < usable && !excluded.has(index + 1) && (!missedPractice || missedHistory.has(index + 1))) + 1;
+        const available = missedPractice ? missedHistory.size : words.length;
+        if (!id) return Response.json({ done: true, available });
         activeId = id;
         return Response.json({
-          id, available: words.length, length: words[id - 1].length,
+          id, available,
           ...(missedPractice ? { list_name: "Recent missed words" } : listId !== null ? { list_name: listName } : {}),
           definitions: [`Definition ${id}`], part_of_speech: "noun", audio_url: audio ? `/api/game/audio/${id}` : null,
         });
@@ -101,6 +103,13 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
       if (path.pathname === "/api/game/reveal") return Response.json({ word });
       assert.equal(path.pathname, "/api/game/answer");
       const correct = body.answer.trim().toLowerCase() === word.toLowerCase();
+      if (missedPractice) {
+        assert.equal(body.practice, "missed");
+        assert.equal(typeof body.had_mistake, "boolean");
+        if (correct && !body.had_mistake) missedHistory.delete(body.id);
+      } else {
+        assert.equal(body.practice, undefined, "other practice must not clear missed history");
+      }
       return Response.json({ correct, word: correct ? word : null });
     },
   };
@@ -117,7 +126,7 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
   await import(gameUrl.href);
   await settle();
   return {
-    elements, saved, calls, apiFailures, timers,
+    elements, saved, calls, apiFailures, timers, missedHistory,
     get activeId() { return activeId; },
     async advance(duration) {
       assert.equal(timers.size, 1, "one automatic advance should be scheduled");
@@ -146,6 +155,7 @@ test("automatic advancement and audio preserve immediate retries and final revie
   const game = await startGame(t, { audio: true });
   const el = (id) => game.elements.get(id);
   assert.equal(el("word-audio").playCalls, 1);
+  assert.equal(game.elements.has("letter-count"), false);
   await game.answer("aple");
   assert.equal(game.timers.size, 0);
   assert.equal(el("answer").disabled, false);
@@ -392,7 +402,34 @@ test("personal practice plays all 25 missed words before reviewing new mistakes"
   await game.click("next-word");
   assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
   assert.deepEqual(game.elements.get("missed-words").children.map((item) => item.textContent), [words[0]]);
+  assert.deepEqual([...game.missedHistory], [1], "later correct reviews must retain a word missed in this set");
+  assert.match(game.elements.get("review-message").textContent, /stay in your recent missed words/);
   assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 25, total: 25 });
+});
+
+test("a perfect missed-word set plays every remaining word as the saved list shrinks to empty", async (t) => {
+  const game = await startGame(t, { words: ["apple", "banana", "candle"], missedPractice: true });
+  for (const [index, word] of ["apple", "banana", "candle"].entries()) {
+    assert.equal(game.activeId, index + 1);
+    assert.equal(game.elements.get("word-total").textContent, "3");
+    await game.answer(word);
+    await game.click("next-word");
+  }
+  assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
+  assert.equal(game.missedHistory.size, 0);
+  assert.match(game.elements.get("review-message").textContent, /cleared this missed-word set/);
+});
+
+test("revealed words stay in missed history after a correct review", async (t) => {
+  const game = await startGame(t, { words: ["apple", "banana"], missedPractice: true });
+  await game.click("reveal-word");
+  await game.click("next-word");
+  await game.answer("banana");
+  await game.click("next-word");
+  await game.answer("apple");
+  await game.click("next-word");
+  assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
+  assert.deepEqual([...game.missedHistory], [1]);
 });
 
 test("an empty missed-word list explains how to fill it without starting easy practice", async (t) => {

@@ -42,9 +42,53 @@ WORDS_SCHEMA = """
 """
 
 
-def get_word_lists(*, owner_id=None, include_unowned=False):
-    where = ""
-    parameters = ()
+WORD_LISTS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS {table} (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE CHECK (length(name) BETWEEN 1 AND 80),
+        owner_id INTEGER,
+        is_shared INTEGER NOT NULL DEFAULT 1 CHECK (is_shared IN (0, 1)),
+        CHECK (is_shared = 1 OR owner_id IS NOT NULL)
+    )
+"""
+
+WORD_LIST_MEMBERS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS {table} (
+        list_id INTEGER NOT NULL REFERENCES {lists_table}(id) ON DELETE CASCADE,
+        word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        PRIMARY KEY (list_id, word_id)
+    )
+"""
+
+WORD_ACCESS = """
+    (words.difficulty IS NOT NULL OR EXISTS (
+        SELECT 1 FROM word_list_words AS members
+        JOIN word_lists AS lists ON lists.id = members.list_id
+        WHERE members.word_id = words.id AND (lists.is_shared = 1 OR lists.owner_id = :user_id)
+    ) OR EXISTS (
+        SELECT 1 FROM missed_word_history AS history
+        WHERE history.spelling = words.spelling AND history.user_id = :user_id
+    ))
+"""
+
+
+def get_visible_word(db, word_id, user_id):
+    return db.execute(f"SELECT words.* FROM words WHERE id = :word_id AND {WORD_ACCESS}",
+                      {"word_id": word_id, "user_id": user_id}).fetchone()
+
+
+def get_word_list(db, list_id, user_id=None):
+    """Return only a shared list or one belonging to this account."""
+    return db.execute("""
+        SELECT * FROM word_lists
+        WHERE id = ? AND (is_shared = 1 OR owner_id = ?)
+    """, (list_id, user_id)).fetchone()
+
+
+def get_word_lists(*, user_id=None, owner_id=None, include_unowned=False):
+    where = "WHERE lists.is_shared = 1 OR lists.owner_id = ?"
+    parameters = (user_id,)
     if owner_id is not None:
         where = "WHERE lists.owner_id = ?"
         parameters = (owner_id,)
@@ -60,6 +104,38 @@ def get_word_lists(*, owner_id=None, include_unowned=False):
             ORDER BY lists.name COLLATE NOCASE
         """, parameters).fetchall()
     return [dict(row) for row in rows]
+
+
+def _init_word_lists(db):
+    db.execute(WORD_LISTS_SCHEMA.format(table="word_lists"))
+    columns = {column["name"] for column in db.execute("PRAGMA table_info(word_lists)")}
+    if "owner_id" not in columns:
+        db.execute("ALTER TABLE word_lists ADD COLUMN owner_id INTEGER")
+    db.execute(WORD_LIST_MEMBERS_SCHEMA.format(table="word_list_words", lists_table="word_lists"))
+    if "is_shared" not in columns:
+        from spelling_game.routes.auth import ADMIN, _accounts
+
+        with _accounts() as accounts:
+            admins = [row[0] for row in accounts.execute("SELECT id FROM users WHERE role = ?", (ADMIN,))]
+        # Replace the global name constraint while keeping ids, membership and
+        # foreign keys intact. Existing admin and unowned lists stay shared.
+        db.execute(WORD_LISTS_SCHEMA.format(table="word_lists_migrated"))
+        shared = "owner_id IS NULL"
+        if admins:
+            shared += f" OR owner_id IN ({','.join('?' for _ in admins)})"
+        db.execute(f"""
+            INSERT INTO word_lists_migrated (id, name, owner_id, is_shared)
+            SELECT id, name, owner_id, CASE WHEN {shared} THEN 1 ELSE 0 END FROM word_lists
+        """, admins)
+        db.execute(WORD_LIST_MEMBERS_SCHEMA.format(table="word_list_words_migrated", lists_table="word_lists_migrated"))
+        db.execute("INSERT INTO word_list_words_migrated SELECT list_id, word_id, position FROM word_list_words")
+        db.execute("DROP TABLE word_list_words")
+        db.execute("DROP TABLE word_lists")
+        db.execute("ALTER TABLE word_lists_migrated RENAME TO word_lists")
+        db.execute("ALTER TABLE word_list_words_migrated RENAME TO word_list_words")
+    db.execute("CREATE INDEX IF NOT EXISTS word_lists_owner ON word_lists(owner_id)")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS word_lists_shared_name ON word_lists(name) WHERE is_shared = 1")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS word_lists_personal_name ON word_lists(owner_id, name) WHERE is_shared = 0")
 
 
 def parse_list_id(raw):
@@ -80,6 +156,17 @@ def get_missed_word_count(user_id):
             JOIN words ON words.spelling = history.spelling
             WHERE history.user_id = ?
         """, (user_id,)).fetchone()[0]
+
+
+def get_recent_missed_words(user_id):
+    if user_id is None:
+        return []
+    with game_database() as db:
+        return [row["spelling"] for row in db.execute("""
+            SELECT history.spelling FROM missed_word_history AS history
+            JOIN words ON words.spelling = history.spelling
+            WHERE history.user_id = ? ORDER BY history.id DESC LIMIT ?
+        """, (user_id, MISSED_WORD_LIMIT))]
 
 
 def remember_missed_words(db, user_id, spellings):
@@ -112,26 +199,7 @@ def init_game_database():
             """)
             db.execute("DROP TABLE words_before_lists")
 
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS word_lists (
-                id INTEGER PRIMARY KEY,
-                name TEXT NOT NULL UNIQUE COLLATE NOCASE
-                    CHECK (length(name) BETWEEN 1 AND 80),
-                owner_id INTEGER
-            )
-        """)
-        if "owner_id" not in {column["name"] for column in db.execute("PRAGMA table_info(word_lists)")}:
-            # Earlier lists have no recorded creator; admins can maintain them.
-            db.execute("ALTER TABLE word_lists ADD COLUMN owner_id INTEGER")
-        db.execute("CREATE INDEX IF NOT EXISTS word_lists_owner ON word_lists(owner_id)")
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS word_list_words (
-                list_id INTEGER NOT NULL REFERENCES word_lists(id) ON DELETE CASCADE,
-                word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
-                position INTEGER NOT NULL,
-                PRIMARY KEY (list_id, word_id)
-            )
-        """)
+        _init_word_lists(db)
 
         db.execute("""
             CREATE TABLE IF NOT EXISTS missed_word_history (
@@ -146,6 +214,13 @@ def init_game_database():
             CREATE TABLE IF NOT EXISTS multiplayer_games (
                 code TEXT PRIMARY KEY CHECK (length(code) = 4 AND code NOT GLOB '*[^A-Z]*'),
                 selection_name TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS multiplayer_rematches (
+                previous_code TEXT PRIMARY KEY REFERENCES multiplayer_games(code) ON DELETE CASCADE,
+                next_code TEXT UNIQUE REFERENCES multiplayer_games(code),
+                guest_ready INTEGER NOT NULL DEFAULT 0 CHECK (guest_ready IN (0, 1))
             )
         """)
         db.execute("""

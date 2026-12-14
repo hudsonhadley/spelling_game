@@ -13,7 +13,7 @@
   <main class="container py-5">
     <p class="terminal-label">Your words // your challenge</p>
     <h1 class="fw-bold">{{ 'Edit word list' if selected_list else 'My word lists' }}</h1>
-    <p class="text-body-secondary">Build your own challenges and update them whenever you like. Your lists are available for everyone to play.</p>
+    <p class="text-body-secondary">Build your own challenges and update them whenever you like. {% if current_user.role == ADMIN %}Lists you create are shared with everyone.{% else %}Your lists are personal and only appear for you. You can invite a friend to play one in two-player mode.{% endif %}</p>
     <section class="card border-0 shadow-sm mb-4" aria-labelledby="list-editor-title"><div class="card-body p-4">
       <h2 id="list-editor-title" class="h4 mb-3">{{ 'Edit ' ~ selected_list.name if selected_list else 'Create a word list' }}</h2>
       <form id="list-form" action="{{ url_for('api.update_word_list', list_id=selected_list.id) if selected_list else url_for('api.create_word_list') }}" method="post" data-method="{{ 'PUT' if selected_list else 'POST' }}">

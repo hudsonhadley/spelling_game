@@ -41,6 +41,10 @@ class WordListTests(unittest.TestCase):
                 "INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?)",
                 ("Player", "player@example.com", "not-used", "player"),
             ).lastrowid
+            self.other_id = db.execute(
+                "INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?)",
+                ("Other", "other@example.com", "not-used", "player"),
+            ).lastrowid
         self.login(self.admin_id)
         html = self.client.get("/words").get_data(as_text=True)
         self.token = re.search(r'name="csrf-token" content="([^"]+)"', html).group(1)
@@ -66,6 +70,11 @@ class WordListTests(unittest.TestCase):
     def create_list(self, name="Week one", words="butterfly, calendar\nfriend"):
         return self.client.post("/api/word-lists", json={"name": name, "words": words},
                                 headers={"X-CSRFToken": self.token})
+
+    def use_account(self, user_id):
+        self.login(user_id)
+        html = self.client.get("/word-lists").get_data(as_text=True)
+        self.token = re.search(r'name="csrf-token" content="([^"]+)"', html).group(1)
 
     def update_list(self, list_id, name, words, **extra):
         return self.client.put(f"/api/word-lists/{list_id}", json={"name": name, "words": words, **extra},
@@ -166,6 +175,81 @@ class WordListTests(unittest.TestCase):
             with self.app.test_request_context():
                 self.assertEqual(response.location, url_for("auth.login", next=destination))
 
+    def test_personal_lists_only_appear_for_their_owner_and_admin_lists_stay_shared(self):
+        shared = self.create_list("Shared challenge", ["forest"]).get_json()
+        self.use_account(self.player_id)
+        private = self.create_list("Private challenge", ["quasar", "forest"]).get_json()
+        selected, members = self.saved_list(private["id"])
+        self.assertEqual(selected["is_shared"], 0)
+        self.assertEqual(self.saved_list(shared["id"])[0]["is_shared"], 1)
+        for path in ("/", "/multiplayer", "/word-lists"):
+            self.assertIn("Private challenge", self.client.get(path).get_data(as_text=True))
+        self.assertCountEqual(self.client.get("/api/word-lists").get_json()["lists"], [private, shared])
+        prompt = self.client.get("/api/game/word", query_string={"list_id": private["id"]}).get_json()
+        self.assertIn(prompt["id"], [word["id"] for word in members])
+        self.assertEqual(prompt["available"], 2)
+        for account in (self.other_id, self.admin_id):
+            self.use_account(account)
+            for path in ("/", "/multiplayer", "/word-lists"):
+                response = self.client.get(path)
+                self.assertNotIn("Private challenge", response.get_data(as_text=True))
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+            response = self.client.get("/api/word-lists")
+            self.assertEqual(response.get_json()["lists"], [shared])
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        library = self.client.get("/words").get_data(as_text=True)
+        words = json.loads(unescape(re.search(r'data-words="([^"]+)"', library).group(1)))
+        self.assertNotIn("quasar", [word["word"] for word in words])
+        forest = next(word for word in words if word["word"] == "forest")
+        self.assertEqual(forest["list_ids"], [shared["id"]])
+        self.assertNotIn("Private challenge", library)
+        self.login(None)
+        home = self.client.get("/").get_data(as_text=True)
+        self.assertIn("Shared challenge", home)
+        self.assertNotIn("Private challenge", home)
+        self.assertEqual(self.client.get(f'/play?selection=list:{private["id"]}').status_code, 404)
+
+    def test_other_accounts_cannot_use_personal_lists_through_direct_requests(self):
+        self.use_account(self.player_id)
+        private = self.create_list("Private words", ["quasar"]).get_json()
+        word_id = self.saved_list(private["id"])[1][0]["id"]
+        before = self.saved_list(private["id"])
+        self.lookup.reset_mock()
+        for account in (self.other_id, self.admin_id):
+            self.use_account(account)
+            for path in (f'/play?selection=list:{private["id"]}', f'/game?list_id={private["id"]}',
+                         f'/api/game/word?list_id={private["id"]}', f'/api/words/{word_id}/audio',
+                         f'/api/game/audio/{word_id}'):
+                self.assertEqual(self.client.get(path).status_code, 404, path)
+            for path, data in (("/api/game/answer", {"id": word_id, "answer": "quasar"}),
+                               ("/api/game/reveal", {"id": word_id}),
+                               ("/api/multiplayer", {"list_id": private["id"]})):
+                response = self.client.post(path, json=data, headers={"X-CSRFToken": self.token})
+                self.assertEqual(response.status_code, 404, path)
+            self.assertEqual(self.client.get("/api/game/missed-words").get_json()["words"], [])
+        self.assertEqual(self.saved_list(private["id"]), before)
+        self.lookup.assert_not_called()
+
+    def test_personal_list_names_do_not_conflict_with_other_accounts_or_shared_lists(self):
+        shared = self.create_list("Weekly words", ["forest"]).get_json()
+        self.use_account(self.player_id)
+        first = self.create_list("Weekly words", ["quasar"]).get_json()
+        self.assertIn("id", first)
+        self.assertEqual(self.create_list("WEEKLY WORDS", ["forest"]).status_code, 409)
+        extra = self.create_list("My other list", ["forest"]).get_json()
+        self.assertEqual(self.update_list(extra["id"], "Weekly words", ["forest"]).status_code, 409)
+        first_before = self.saved_list(first["id"])
+        self.use_account(self.other_id)
+        response = self.create_list("weekly WORDS", ["nebula"])
+        self.assertEqual(response.status_code, 201)
+        second = response.get_json()
+        self.assertEqual(self.update_list(second["id"], "My other list", ["nebula"]).status_code, 200)
+        self.assertEqual(self.saved_list(first["id"]), first_before)
+        self.assertEqual([word["spelling"] for word in self.saved_list(shared["id"])[1]], ["forest"])
+        self.assertEqual(self.client.get("/api/word-lists").get_json()["lists"], [
+            {**second, "name": "My other list"}, shared,
+        ])
+
     def test_missing_pronunciation_or_unknown_word_does_not_save_a_partial_list(self):
         before = self.counts()
         self.lookup.side_effect = lambda word: (
@@ -224,10 +308,11 @@ class WordListTests(unittest.TestCase):
         html = self.client.get("/").get_data(as_text=True)
         self.assertIn('href="/word-lists"', html)
         player_token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
-        response = self.client.post("/api/word-lists", json={"name": "My words", "words": "apple", "owner_id": self.admin_id}, headers={"X-CSRFToken": player_token})
+        response = self.client.post("/api/word-lists", json={"name": "My words", "words": "apple", "owner_id": self.admin_id, "is_shared": True}, headers={"X-CSRFToken": player_token})
         self.assertEqual(response.status_code, 201)
         list_id = response.get_json()["id"]
         self.assertEqual(self.saved_list(list_id)[0]["owner_id"], self.player_id)
+        self.assertEqual(self.saved_list(list_id)[0]["is_shared"], 0)
         self.assertEqual(self.client.get("/words").status_code, 403)
         self.assertEqual(self.client.post("/api/words", headers={"X-CSRFToken": player_token}).status_code, 403)
         self.assertEqual(self.client.get("/api/word-lists").status_code, 200)
@@ -359,7 +444,9 @@ class WordListTests(unittest.TestCase):
                 self.assertEqual(saved["difficulty"], "medium")
                 self.assertEqual(saved["definition"], "Saved definition")
                 self.assertIsNone(db.execute("SELECT owner_id FROM word_lists WHERE id = 12").fetchone()[0])
+                self.assertEqual(db.execute("SELECT is_shared FROM word_lists WHERE id = 12").fetchone()[0], 1)
                 self.assertEqual(tuple(db.execute("SELECT * FROM word_list_words WHERE list_id = 12").fetchone()), (12, 99, 0))
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(self.client.get("/word-lists/12/edit").status_code, 200)
         self.assertEqual(self.update_list(12, "Updated legacy list", ["legacy"]).status_code, 200)
         self.assertEqual(self.client.get("/api/words/99/audio").data, b"OggS-saved")
@@ -367,6 +454,55 @@ class WordListTests(unittest.TestCase):
         self.login(self.player_id)
         self.assertEqual(self.client.get("/word-lists/12/edit").status_code, 403)
         self.assertEqual(self.client.get("/api/words/99/audio").data, b"OggS-saved")
+
+    def test_existing_owned_lists_migrate_to_personal_without_losing_members_or_audio(self):
+        old_path = Path(self.app.config["GAME_DATABASE"]).with_name("owned-legacy.sqlite3")
+        with closing(sqlite3.connect(old_path)) as db, db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("""CREATE TABLE words (
+                id INTEGER PRIMARY KEY, spelling TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                difficulty TEXT, definition TEXT, recording_audio BLOB, recording_mimetype TEXT
+            )""")
+            db.execute("INSERT INTO words VALUES (99, 'quasar', NULL, 'Saved definition', ?, 'audio/ogg')", (b"OggS-saved",))
+            db.execute("CREATE TABLE word_lists (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, owner_id INTEGER)")
+            db.execute("""CREATE TABLE word_list_words (
+                list_id INTEGER NOT NULL REFERENCES word_lists(id) ON DELETE CASCADE,
+                word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL, PRIMARY KEY (list_id, word_id)
+            )""")
+            db.executemany("INSERT INTO word_lists VALUES (?, ?, ?)", [
+                (21, "Existing admin list", self.admin_id), (22, "Existing personal list", self.player_id),
+                (23, "Older shared list", None),
+            ])
+            db.executemany("INSERT INTO word_list_words VALUES (?, 99, 0)", [(21,), (22,), (23,)])
+        self.app.config["GAME_DATABASE"] = str(old_path)
+        with self.app.app_context():
+            init_game_database()
+            init_game_database()
+            with game_database() as db:
+                self.assertEqual([tuple(row) for row in db.execute("SELECT id, owner_id, is_shared FROM word_lists ORDER BY id")], [
+                    (21, self.admin_id, 1), (22, self.player_id, 0), (23, None, 1),
+                ])
+                self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM word_list_words ORDER BY list_id")], [
+                    (21, 99, 0), (22, 99, 0), (23, 99, 0),
+                ])
+                self.assertEqual(db.execute("SELECT recording_audio FROM words WHERE id = 99").fetchone()[0], b"OggS-saved")
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                # The old global name constraint is gone and cascading deletes
+                # still point to the upgraded parent tables.
+                db.execute("INSERT INTO word_lists (name, owner_id, is_shared) VALUES ('EXISTING PERSONAL LIST', ?, 0)", (self.other_id,))
+        self.use_account(self.other_id)
+        self.assertEqual([item["id"] for item in self.client.get("/api/word-lists").get_json()["lists"]], [21, 24, 23])
+        self.assertEqual(self.client.get("/game?list_id=22").status_code, 404)
+        self.use_account(self.player_id)
+        self.assertEqual([item["id"] for item in self.client.get("/api/word-lists").get_json()["lists"]], [21, 22, 23])
+        self.assertEqual(self.client.get("/game?list_id=22").status_code, 200)
+        self.assertEqual(self.client.get("/api/words/99/audio").data, b"OggS-saved")
+        with self.app.app_context(), game_database() as db:
+            db.execute("DELETE FROM word_lists WHERE id = 22")
+            self.assertEqual(db.execute("SELECT count(*) FROM word_list_words WHERE list_id = 22").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM word_list_words").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
 
 if __name__ == "__main__":

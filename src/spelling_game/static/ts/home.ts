@@ -8,8 +8,8 @@ function byId<T extends HTMLElement>(id: string): T {
 
 const rounds = byId<HTMLElement>("rounds");
 const total = byId<HTMLElement>("total");
-const button = byId<HTMLButtonElement>("show-missed-words");
-const panel = byId<HTMLElement>("missed-history-panel");
+const button = byId<HTMLElement>("show-missed-words");
+const details = byId<HTMLDetailsElement>("missed-history");
 const status = byId<HTMLElement>("missed-history-status");
 const login = byId<HTMLAnchorElement>("missed-history-login");
 const practice = byId<HTMLAnchorElement>("missed-history-play");
@@ -33,21 +33,22 @@ function updateMissedPractice(count: number, signedIn = true): void {
 async function loadMissedWords(): Promise<void> {
   if (loading) return;
   loading = true;
-  button.disabled = true;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 10_000);
   status.textContent = "Loading your missed words...";
-  login.hidden = true;
-  practice.hidden = true;
-  list.hidden = true;
-  list.replaceChildren();
   try {
     const response = await fetch("/api/game/missed-words", {
       headers: { Accept: "application/json" },
       cache: "no-store",
+      signal: controller.signal,
     });
     if (response.status === 401) {
       updateMissedPractice(0, false);
       status.textContent = "Log in to see the words saved to your account.";
       login.hidden = false;
+      practice.hidden = true;
+      list.hidden = true;
+      list.replaceChildren();
       return;
     }
     if (!response.ok) throw new Error("Your missed words could not be loaded. Close and reopen the list to try again.");
@@ -57,6 +58,7 @@ async function loadMissedWords(): Promise<void> {
     }
     const words: string[] = result.words.slice(0, 25);
     updateMissedPractice(words.length);
+    login.hidden = true;
     list.replaceChildren(...words.map((word) => {
       const item = document.createElement("li");
       item.className = "list-group-item text-break";
@@ -69,10 +71,12 @@ async function loadMissedWords(): Promise<void> {
     list.hidden = words.length === 0;
     practice.hidden = words.length === 0;
   } catch (error) {
-    status.textContent = error instanceof Error ? error.message : "Your missed words could not be loaded. Please try again.";
+    status.textContent = controller.signal.aborted
+      ? "Refreshing your missed words took too long. Close and reopen the list to try again."
+      : error instanceof Error ? error.message : "Your missed words could not be loaded. Please try again.";
   } finally {
+    window.clearTimeout(timeout);
     loading = false;
-    button.disabled = false;
   }
 }
 
@@ -80,19 +84,16 @@ function refresh(): void {
   const saved = stats();
   rounds.textContent = String(saved.rounds);
   total.textContent = String(saved.total);
-  if (!panel.hidden) void loadMissedWords();
+  if (details.open) void loadMissedWords();
 }
 
-button.addEventListener("click", () => {
-  if (loading) return;
-  panel.hidden = !panel.hidden;
-  button.setAttribute("aria-expanded", String(!panel.hidden));
-  button.textContent = panel.hidden ? "View recent missed words" : "Hide missed words";
-  if (!panel.hidden) void loadMissedWords();
+details.addEventListener("toggle", () => {
+  button.textContent = details.open ? "Hide missed words" : "View recent missed words";
+  if (details.open) void loadMissedWords();
 });
 window.addEventListener("pageshow", (event) => {
   refresh();
-  if (event.persisted && panel.hidden) void loadMissedWords();
+  if (event.persisted && !details.open) void loadMissedWords();
 });
 window.addEventListener("storage", refresh);
 refresh();

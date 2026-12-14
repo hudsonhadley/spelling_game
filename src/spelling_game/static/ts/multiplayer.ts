@@ -9,6 +9,7 @@ const els = {
   create: byId<HTMLFormElement>("create-match"),
   selection: byId<HTMLSelectElement>("match-selection"),
   createButton: byId<HTMLButtonElement>("create-match-button"),
+  createStatus: byId<HTMLElement>("create-match-status"),
   join: byId<HTMLFormElement>("join-match"),
   code: byId<HTMLInputElement>("join-code"),
   joinButton: byId<HTMLButtonElement>("join-match-button"),
@@ -40,6 +41,7 @@ function render(state: Match): void {
     window.location.replace(state.game_url);
     return;
   }
+  const enteringRoom = els.room.hidden;
   els.setup.hidden = true;
   els.room.hidden = false;
   els.roomCode.textContent = code;
@@ -52,6 +54,7 @@ function render(state: Match): void {
     return item;
   }));
   els.status.textContent = "Waiting for your friend. Share the link or game code above. The game opens on its own page when they join.";
+  if (enteringRoom) els.roomCode.focus();
 }
 
 function updateControls(): void {
@@ -71,6 +74,7 @@ function schedulePoll(): void {
 async function run(action: () => Promise<Match>, updatePath = false): Promise<void> {
   if (busy) return;
   busy = true;
+  els.error.hidden = true;
   window.clearTimeout(pollTimer);
   updateControls();
   try {
@@ -102,8 +106,10 @@ els.create.addEventListener("submit", (event) => {
   const selection = els.selection.value;
   const payload = selection.startsWith("list:") ? { list_id: Number(selection.slice(5)) } : { difficulty: selection };
   els.createButton.textContent = "Preparing words...";
+  els.createStatus.textContent = "Getting definitions and pronunciation audio. Your invite code will appear when the game is ready.";
   void run(() => api("/api/multiplayer", payload), true).finally(() => {
     els.createButton.textContent = "Create game";
+    els.createStatus.textContent = "";
   });
 });
 els.join.addEventListener("submit", (event) => { event.preventDefault(); join(els.code.value); });

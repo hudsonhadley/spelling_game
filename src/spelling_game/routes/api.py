@@ -26,7 +26,7 @@ from flask import Response, jsonify, request, url_for
 from spelling_game import dictionary, word_bank, word_lists
 from spelling_game.routes import api_bp
 from spelling_game.routes.auth import can_edit_word_list, get_current_user
-from spelling_game.db import MISSED_WORD_LIMIT, game_database, get_word_lists, parse_list_id, remember_missed_words
+from spelling_game.db import MISSED_WORD_LIMIT, game_database, get_recent_missed_words, get_visible_word, get_word_list, get_word_lists, parse_list_id, remember_missed_words
 from spelling_game.routes.auth import ADMIN
 from spelling_game.forms import AddWordForm
 
@@ -79,10 +79,7 @@ def _json_word_id():
         return None, data, _error("Expected an integer 'id'.", 400)
     
     with game_database() as db:
-        word = db.execute(
-            "SELECT id, spelling FROM words WHERE id = ?",
-            (word_id,),
-        ).fetchone()
+        word = get_visible_word(db, word_id, get_current_user()["id"])
 
     if word is None:
         return None, data, _error("Unknown word.", 404)
@@ -120,7 +117,7 @@ def game_word():
             """, (get_current_user()["id"], MISSED_WORD_LIMIT)).fetchall()
             metadata = {"available": len(pool), "practice": "missed", "list_name": "Recent missed words"}
         elif list_id is not None:
-            selected = db.execute("SELECT id, name FROM word_lists WHERE id = ?", (list_id,)).fetchone()
+            selected = get_word_list(db, list_id, get_current_user()["id"])
             if selected is None:
                 return _error("Word list not found.", 404)
             pool = db.execute("""
@@ -212,7 +209,6 @@ def game_word():
         return _prompt_response(
             id=word["id"],
             **metadata,
-            length=len(spelling),
             definitions=definitions,
             part_of_speech=part_of_speech,
             audio_url=(
@@ -261,15 +257,25 @@ def game_answer():
     if len(answer) > MAX_ANSWER_LENGTH:
         return _error("Answer is too long.", 400)
 
+    practice = data.get("practice")
+    if practice is not None and practice != "missed":
+        return _error("Unknown practice set.", 400)
+    if practice == "missed" and not isinstance(data.get("had_mistake"), bool):
+        return _error("Expected whether the word was missed earlier in this set.", 400)
+
     spelling = word["spelling"]
 
     if not isinstance(spelling, str) or not spelling:
         return _error("The word has invalid spelling data.", 500)
 
     correct = answer.strip().lower() == spelling.lower()
-    if not correct:
+    if not correct or practice == "missed":
         with game_database() as db:
-            remember_missed_words(db, get_current_user()["id"], [spelling])
+            if not correct:
+                remember_missed_words(db, get_current_user()["id"], [spelling])
+            elif not data["had_mistake"]:
+                db.execute("DELETE FROM missed_word_history WHERE user_id = ? AND spelling = ?",
+                           (get_current_user()["id"], spelling))
 
     return jsonify(
         correct=correct,
@@ -297,12 +303,7 @@ def game_reveal():
 @api_bp.get("/game/missed-words")
 @api_login_required
 def missed_words():
-    with game_database() as db:
-        rows = db.execute("""
-            SELECT spelling FROM missed_word_history
-            WHERE user_id = ? ORDER BY id DESC LIMIT ?
-        """, (get_current_user()["id"], MISSED_WORD_LIMIT)).fetchall()
-    response = jsonify(words=[row["spelling"] for row in rows])
+    response = jsonify(words=get_recent_missed_words(get_current_user()["id"]))
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -417,7 +418,7 @@ def add_word():
 @api_bp.get("/word-lists")
 @api_login_required
 def list_word_lists():
-    return jsonify(lists=get_word_lists())
+    return _prompt_response(lists=get_word_lists(user_id=get_current_user()["id"]))
 
 
 @api_bp.post("/word-lists")
@@ -442,6 +443,7 @@ def _save_word_list(list_id=None):
             return _error("Word list not found.", 404)
         if not can_edit_word_list(user, selected):
             return _error("You can only edit word lists you created.", 403)
+    is_shared = user["role"] == ADMIN if creating else bool(selected["is_shared"])
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _error("Send a JSON body.", 400)
@@ -454,7 +456,9 @@ def _save_word_list(list_id=None):
         return _error(str(error), 400)
 
     with game_database() as db:
-        if db.execute("SELECT id FROM word_lists WHERE name = ? AND id != ?", (name, list_id or 0)).fetchone():
+        scope = "is_shared = 1" if is_shared else "is_shared = 0 AND owner_id = ?"
+        parameters = (name, list_id or 0) if is_shared else (name, list_id or 0, user["id"])
+        if db.execute(f"SELECT id FROM word_lists WHERE name = ? AND id != ? AND {scope}", parameters).fetchone():
             return _error("A word list with this name already exists.", 409)
         placeholders = ",".join("?" for _ in spellings)
         existing = {
@@ -474,7 +478,8 @@ def _save_word_list(list_id=None):
         with game_database() as db:
             # The whole edit commits together, preserving the old list on failure.
             if creating:
-                cursor = db.execute("INSERT INTO word_lists (name, owner_id) VALUES (?, ?)", (name, user["id"]))
+                cursor = db.execute("INSERT INTO word_lists (name, owner_id, is_shared) VALUES (?, ?, ?)",
+                                    (name, user["id"], is_shared))
                 list_id = cursor.lastrowid
             else:
                 selected = db.execute("SELECT * FROM word_lists WHERE id = ?", (list_id,)).fetchone()
@@ -506,14 +511,7 @@ def _save_word_list(list_id=None):
 @api_login_required
 def word_audio(word_id: int):
     with game_database() as db:
-        word = db.execute(
-            """
-            SELECT spelling, recording_audio, recording_mimetype
-            FROM words
-            WHERE id = ?
-            """,
-            (word_id,),
-        ).fetchone()
+        word = get_visible_word(db, word_id, get_current_user()["id"])
 
     if word is None:
         return _error("Unknown word.", 404)
@@ -523,7 +521,7 @@ def word_audio(word_id: int):
         return Response(
             word["recording_audio"],
             mimetype=word["recording_mimetype"] or "application/octet-stream",
-            headers={"Cache-Control": "private, max-age=3600"},
+            headers={"Cache-Control": "no-store"},
         )
 
     # Otherwise use Merriam-Webster pronunciation.
@@ -544,5 +542,5 @@ def word_audio(word_id: int):
     return Response(
         audio,
         mimetype="audio/mpeg",
-        headers={"Cache-Control": "private, max-age=3600"},
+        headers={"Cache-Control": "no-store"},
     )

@@ -25,12 +25,13 @@
             <p class="terminal-label">Mission // spell the word</p>
             <h1 class="h2 fw-bold" id="game-title">What word do you hear?</h1>
             <p class="text-body-secondary">Listen to the word, then type its spelling below. Use Play word to hear it again.</p>
+            {% if request.args.get('practice') == 'missed' %}<p class="small text-body-secondary">Words spelled correctly on the first try leave your missed-word list. Anything missed or revealed in this set stays for next time.</p>{% endif %}
             <p class="small text-body-secondary">Keep trying after a wrong guess. Missed words and shown answers return near the end of the set, even if you correct a missed word now. Spell each returning word correctly to finish the set.</p>
             <button class="btn btn-success btn-lg w-100 my-3" id="play-word" type="button" disabled>Play word</button>
             <audio id="word-audio" preload="auto"></audio>
             <p class="small text-body-secondary" id="audio-status" role="status">Loading your first word...</p>
             <div class="border-start border-success border-4 bg-body-tertiary rounded-end p-3 mb-3" id="definition-box" hidden>
-              <div class="d-flex justify-content-between align-items-center gap-3 mb-2"><p class="small text-uppercase fw-bold text-success mb-0">Definition <span class="fst-italic fw-normal text-body-secondary text-lowercase" id="part-of-speech"></span></p><span class="badge text-bg-success"><span id="letter-count"></span> letters</span></div>
+              <p class="small text-uppercase fw-bold text-success mb-2">Definition <span class="fst-italic fw-normal text-body-secondary text-lowercase" id="part-of-speech"></span></p>
               <ol class="mb-1 ps-3" id="definitions"></ol>
               <p class="small text-body-secondary mb-0">Definitions from Merriam-Webster</p>
             </div>
@@ -56,6 +57,6 @@
       </div>
     </div>
   </main>
-  <script type="module" src="{{ url_for('static', filename='dist/game.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='dist/game.js', v='rematches-3') }}"></script>
 </body>
 </html>

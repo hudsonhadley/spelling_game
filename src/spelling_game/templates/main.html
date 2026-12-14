@@ -58,25 +58,26 @@
         <div class="col-6"><div class="card border-0 p-3"><strong class="fs-2 text-success" id="rounds">0</strong><span>Rounds played</span></div></div>
         <div class="col-6"><div class="card border-0 p-3"><strong class="fs-2 text-success" id="total">0</strong><span>Words practiced</span></div></div>
       </div>
-      <button id="show-missed-words" class="btn btn-outline-success mt-3" type="button" aria-expanded="false" aria-controls="missed-history-panel">View recent missed words</button>
-      <section id="missed-history-panel" class="card border-0 shadow-sm mt-3" aria-labelledby="missed-history-title" hidden><div class="card-body p-4">
+      <details id="missed-history" class="mt-3">
+      <summary id="show-missed-words" class="btn btn-outline-success" aria-controls="missed-history-panel">View recent missed words</summary>
+      <section id="missed-history-panel" class="card border-0 shadow-sm mt-3" aria-labelledby="missed-history-title"><div class="card-body p-4">
         <h3 id="missed-history-title" class="h5">Your recent missed words</h3>
-        <p class="small text-body-secondary">Up to 25 words saved to your account, newest first. Missing a word again moves it to the top.</p>
-        <p id="missed-history-status" class="mb-0" role="status" aria-live="polite"></p>
-        <a id="missed-history-login" class="btn btn-success mt-3" href="{{ url_for('auth.login', next=url_for('core.main')) }}" hidden>Log in to see your words</a>
-        <ol id="missed-history-list" class="list-group list-group-numbered mt-3" hidden></ol>
-        <a id="missed-history-play" class="btn btn-success mt-3" href="{{ url_for('core.play', selection='missed') }}" hidden>Practice these words</a>
+        <p class="small text-body-secondary">Up to 25 words saved to your account, newest first. Practice this set to clear words you spell correctly on the first try.</p>
+        <p id="missed-history-status" class="mb-0" role="status" aria-live="polite">{% if not current_user %}Log in to see the words saved to your account.{% elif recent_missed_words %}{{ recent_missed_words|length }} recent missed {{ 'word' if recent_missed_words|length == 1 else 'words' }}.{% else %}No missed words saved yet. Play a round to start your list!{% endif %}</p>
+        <a id="missed-history-login" class="btn btn-success mt-3" href="{{ url_for('auth.login', next=url_for('core.main')) }}" {% if current_user %}hidden{% endif %}>Log in to see your words</a>
+        <ol id="missed-history-list" class="list-group list-group-numbered mt-3" {% if not recent_missed_words %}hidden{% endif %}>{% for word in recent_missed_words %}<li class="list-group-item text-break">{{ word }}</li>{% endfor %}</ol>
+        <a id="missed-history-play" class="btn btn-success mt-3" href="{{ url_for('core.play', selection='missed') }}" {% if not recent_missed_words %}hidden{% endif %}>Practice these words</a>
       </div></section>
+      </details>
     </section>
     <section id="admin-tools" class="card border-success mb-4" {% if not current_user or current_user.role != ADMIN %}hidden{% endif %}><div class="card-body d-sm-flex align-items-center justify-content-between gap-3"><div><h2 class="h5">Admin tools</h2><p class="text-body-secondary mb-3 mb-sm-0">Manage practice words and their recordings.</p></div><a class="btn btn-success" href="{{ url_for('core.words') }}">Manage words</a></div></section>
-    
     <noscript>
       <p class="alert alert-warning">Enable JavaScript to load stats.</p>
     </noscript>
   </main>
   <script
-    tpye="module"
-    src="{{ url_for('static', filename='dist/home.js') }}"
+    type="module"
+    src="{{ url_for('static', filename='dist/home.js', v='missed-review-2') }}"
   ></script>
 </body>
 </html>

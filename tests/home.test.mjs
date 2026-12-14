@@ -4,6 +4,7 @@ import test from "node:test";
 
 class Element extends EventTarget {
   disabled = false;
+  open = false;
   hidden = false;
   textContent = "";
   value = "";
@@ -17,6 +18,7 @@ let scenario = 0;
 
 async function start(t, initial = () => Response.json({ words: ["field", "grief"] })) {
   const html = await readFile(new URL("../src/spelling_game/templates/main.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /^(<<<<<<<|=======|>>>>>>>)/m, "the home page must not contain unresolved merge conflicts");
   const elements = new Map();
   for (const match of html.matchAll(/<[a-z][a-z0-9-]*\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     const element = new Element();
@@ -25,12 +27,18 @@ async function start(t, initial = () => Response.json({ words: ["field", "grief"
   }
   const calls = [];
   const events = new EventTarget();
+  const timers = new Map();
+  let timerId = 0;
   let respond = initial;
   const globals = {
     document: { getElementById: (id) => elements.get(id), createElement: () => new Element() },
-    window: { addEventListener: (...args) => events.addEventListener(...args) },
+    window: {
+      addEventListener: (...args) => events.addEventListener(...args),
+      setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, delay }); return id; },
+      clearTimeout(id) { timers.delete(id); },
+    },
     localStorage: { getItem: () => JSON.stringify({ rounds: 3, total: 20, correct: 15 }) },
-    fetch: async (url, init) => { calls.push({ url, init }); return respond(); },
+    fetch: async (url, init) => { calls.push({ url, init }); return respond(url, init); },
   };
   for (const [name, value] of Object.entries(globals)) {
     const original = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -44,9 +52,14 @@ async function start(t, initial = () => Response.json({ words: ["field", "grief"
   url.searchParams.set("scenario", String(scenario++));
   await import(url.href);
   return {
-    elements, calls, events,
+    elements, calls, events, timers,
     setResponse(value) { respond = value; },
-    async click() { elements.get("show-missed-words").dispatchEvent(new Event("click")); await settle(); },
+    async click() {
+      const details = elements.get("missed-history");
+      details.open = !details.open;
+      details.dispatchEvent(new Event("toggle"));
+      await settle();
+    },
   };
 }
 
@@ -60,15 +73,13 @@ test("home retains two counters and opens a fresh missed-word list on request", 
   await home.click();
   assert.equal(home.calls[0].url, "/api/game/missed-words");
   assert.equal(home.calls[0].init.cache, "no-store");
-  assert.equal(home.elements.get("missed-history-panel").hidden, false);
-  assert.equal(home.elements.get("show-missed-words")["aria-expanded"], "true");
+  assert.equal(home.elements.get("missed-history").open, true);
   assert.deepEqual(home.elements.get("missed-history-list").children.map((item) => item.textContent), ["field", "grief"]);
   assert.equal(home.elements.get("missed-history-play").hidden, false);
   assert.equal(home.elements.get("missed-practice-option").disabled, false);
   assert.equal(home.elements.get("missed-practice-option").textContent, "Recent missed words (2 words)");
   await home.click();
-  assert.equal(home.elements.get("missed-history-panel").hidden, true);
-  assert.equal(home.elements.get("show-missed-words")["aria-expanded"], "false");
+  assert.equal(home.elements.get("missed-history").open, false);
   assert.equal(home.elements.get("show-missed-words").textContent, "View recent missed words");
   home.setResponse(() => Response.json({ words: ["chief", "field", "grief"] }));
   await home.click();
@@ -116,9 +127,10 @@ test("loading blocks duplicate requests and returning to the home page refreshes
   await home.click();
   await home.click();
   assert.equal(home.calls.length, 1);
-  assert.equal(home.elements.get("show-missed-words").disabled, true);
+  assert.equal(home.elements.get("show-missed-words").disabled, false, "the native control stays usable while refreshing");
   finish(Response.json({ words: ["field"] }));
   await settle();
+  await home.click();
   home.setResponse(() => Response.json({ words: ["chief", "field"] }));
   home.events.dispatchEvent(new Event("pageshow"));
   await settle();
@@ -132,8 +144,30 @@ test("returning to a cached home page unlocks personal practice after the first 
   event.persisted = true;
   home.events.dispatchEvent(event);
   await settle();
-  assert.equal(home.elements.get("missed-history-panel").hidden, true);
+  assert.equal(home.elements.get("missed-history").open, false);
   assert.equal(home.elements.get("missed-practice-option").disabled, false);
   assert.equal(home.elements.get("missed-practice-option").textContent, "Recent missed words (1 word)");
   assert.equal(home.calls.length, 1);
+});
+
+test("a stalled refresh keeps saved words visible and the list can be closed and retried", async (t) => {
+  const home = await start(t, (_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+  }));
+  const savedWord = new Element();
+  savedWord.textContent = "field";
+  home.elements.get("missed-history-list").replaceChildren(savedWord);
+  home.elements.get("missed-history-list").hidden = false;
+  await home.click();
+  assert.equal(home.elements.get("missed-history-list").hidden, false);
+  assert.equal(home.elements.get("missed-history-list").children[0].textContent, "field");
+  const [timer] = home.timers.values();
+  timer.callback();
+  await settle();
+  assert.match(home.elements.get("missed-history-status").textContent, /took too long/);
+  await home.click();
+  assert.equal(home.elements.get("missed-history").open, false);
+  home.setResponse(() => Response.json({ words: ["grief"] }));
+  await home.click();
+  assert.equal(home.elements.get("missed-history-list").children[0].textContent, "grief");
 });

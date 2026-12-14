@@ -79,6 +79,8 @@ class MissedWordTests(unittest.TestCase):
                     VALUES (?, 'A definition', ?, 'audio/mpeg')
                 """, (spelling, b"audio")).lastrowid
                 extra.append({"id": word_id, "spelling": spelling})
+                db.execute("INSERT INTO word_list_words VALUES (?, ?, ?)",
+                           (self.list_id, word_id, len(self.words) + index))
         for word in extra:
             self.assertEqual(self.post("/api/game/answer", {"id": word["id"], "answer": "wrong"}).status_code, 200)
         self.assertEqual(self.history(), [word["spelling"] for word in reversed(extra[5:])])
@@ -120,6 +122,66 @@ class MissedWordTests(unittest.TestCase):
         with restarted.session_transaction() as session:
             session["user_id"] = self.user_ids[0]
         self.assertEqual(restarted.get("/api/game/missed-words").get_json()["words"], ["testapple"])
+
+    def test_home_contains_a_native_history_control_and_saved_words_without_fetching(self):
+        self.post("/api/game/reveal", {"id": self.words[0]["id"]})
+        home = self.clients[0].get("/").get_data(as_text=True)
+        self.assertIn('<details id="missed-history"', home)
+        self.assertIn('<summary id="show-missed-words"', home)
+        history_list = re.search(r'<ol id="missed-history-list"([^>]*)>(.*?)</ol>', home, re.S)
+        self.assertNotIn("hidden", history_list.group(1))
+        self.assertIn('<li class="list-group-item text-break">testapple</li>', history_list.group(2))
+        other_home = self.clients[1].get("/").get_data(as_text=True)
+        self.assertNotIn("testapple", other_home)
+        self.assertIn("No missed words saved yet", other_home)
+        anonymous = self.app.test_client().get("/").get_data(as_text=True)
+        self.assertNotIn("testapple", anonymous)
+        self.assertIn("Log in to see the words saved to your account", anonymous)
+
+    def test_only_clean_answers_in_missed_practice_remove_words_from_the_current_account(self):
+        for player in [0, 1]:
+            for word in self.words:
+                self.post("/api/game/reveal", {"id": word["id"]}, player)
+        # Ordinary solo practice cannot clear a saved miss.
+        self.post("/api/game/answer", {"id": self.words[0]["id"], "answer": "testapple"})
+        self.assertEqual(len(self.history()), 3)
+        response = self.post("/api/game/answer", {
+            "id": self.words[0]["id"], "answer": "TESTAPPLE", "practice": "missed",
+            "had_mistake": False, "user_id": self.user_ids[1],
+        })
+        self.assertTrue(response.get_json()["correct"])
+        self.assertEqual(self.history(), ["testcandle", "testbanana"])
+        self.assertEqual(self.history(1), ["testcandle", "testbanana", "testapple"])
+        # A miss and a reveal stay saved through both the correction and later review.
+        self.post("/api/game/answer", {
+            "id": self.words[1]["id"], "answer": "wrong", "practice": "missed", "had_mistake": False,
+        })
+        for _ in range(2):
+            self.post("/api/game/answer", {
+                "id": self.words[1]["id"], "answer": "testbanana", "practice": "missed", "had_mistake": True,
+            })
+        self.post("/api/game/reveal", {"id": self.words[2]["id"]})
+        self.post("/api/game/answer", {
+            "id": self.words[2]["id"], "answer": "testcandle", "practice": "missed", "had_mistake": True,
+        })
+        self.assertCountEqual(self.history(), ["testbanana", "testcandle"])
+        # The next practice set can clear the words when answered without mistakes.
+        for word in self.words[1:]:
+            self.post("/api/game/answer", {
+                "id": word["id"], "answer": word["spelling"], "practice": "missed", "had_mistake": False,
+            })
+        self.assertEqual(self.history(), [])
+        self.assertEqual(self.clients[0].get("/game?practice=missed").location, "/")
+
+    def test_invalid_missed_practice_answers_cannot_change_history(self):
+        self.post("/api/game/reveal", {"id": self.words[0]["id"]})
+        for extra in ({"practice": "unknown"}, {"practice": "missed"},
+                      {"practice": "missed", "had_mistake": "false"}):
+            response = self.post("/api/game/answer", {
+                "id": self.words[0]["id"], "answer": "testapple", **extra,
+            })
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(self.history(), ["testapple"])
 
     def test_personal_practice_uses_only_own_misses_and_updates_without_creating_global_lists(self):
         for word in self.words[:2]:

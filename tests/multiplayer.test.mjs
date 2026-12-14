@@ -23,7 +23,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 const textOf = (element) => [element.textContent, ...element.children.map(textOf)].join(" ");
 let scenario = 0;
 
-function state({ status = "playing", answered = 0, otherAnswered = 0, scores = [1, 2] } = {}) {
+function state({ status = "playing", answered = 0, otherAnswered = 0, scores = [1, 2], isHost = true, rematch = {} } = {}) {
   const players = [
     { name: "Host", is_you: true, answered },
     { name: "Guest", is_you: false, answered: otherAnswered },
@@ -40,9 +40,10 @@ function state({ status = "playing", answered = 0, otherAnswered = 0, scores = [
   }
   return {
     code: "ABCD", invite_url: "http://localhost/multiplayer/ABCD", game_url: "/multiplayer/ABCD/play", selection_name: "Easy", total: 2,
-    status, answered, players,
+    status, answered, players, is_host: isHost,
+    ...(status === "complete" ? { rematch: { host_ready: false, guest_ready: false, selection_name: null, game_url: null, ...rematch } } : {}),
     ...(status === "playing" && answered < 2 ? {
-      prompt: { position: answered, length: 5 + answered, definition: `Definition ${answered + 1}`, audio_url: `/api/multiplayer/ABCD/audio/${answered}` },
+      prompt: { position: answered, definition: `Definition ${answered + 1}`, audio_url: `/api/multiplayer/ABCD/audio/${answered}` },
     } : {}),
   };
 }
@@ -58,6 +59,7 @@ async function start(t, { screen = "lobby", roomCode = "", initial = state({ sta
   }
   elements.get("multiplayer-page").dataset.roomCode = roomCode;
   if (screen === "lobby") elements.get("match-selection").value = "easy";
+  else elements.get("rematch-selection").value = "easy";
   const calls = [];
   const timers = new Map();
   const events = new EventTarget();
@@ -124,6 +126,9 @@ test("the host shares an invite in the lobby then opens the game page when a fri
   assert.deepEqual(JSON.parse(game.calls[0].init.body), { difficulty: "easy" });
   assert.equal(game.elements.get("room-code").textContent, "ABCD");
   assert.equal(game.elements.get("invite-link").value, "http://localhost/multiplayer/ABCD");
+  assert.equal(game.elements.get("room-code").focusCalls, 1);
+  assert.equal(game.elements.get("match-setup").hidden, true);
+  assert.equal(game.elements.get("match-room").hidden, false);
   assert.equal(game.location.pathname, "/multiplayer/ABCD");
   assert.equal(game.elements.has("match-play"), false);
   game.setState(state());
@@ -139,6 +144,43 @@ test("named-list creation sends the selected list instead of a difficulty", asyn
   assert.deepEqual(JSON.parse(game.calls[0].init.body), { list_id: 7 });
 });
 
+test("a stalled create request times out, explains the failure and allows a retry", async (t) => {
+  const game = await start(t, { respond: (_url, init, count) => {
+    if (count > 1) return Response.json(state({ status: "waiting" }));
+    return new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    });
+  } });
+  await game.submit("create-match");
+  await game.submit("create-match");
+  assert.equal(game.calls.length, 1);
+  assert.equal(game.elements.get("create-match-button").disabled, true);
+  assert.match(game.elements.get("create-match-status").textContent, /Getting definitions/);
+  const timeout = [...game.timers.values()].find((timer) => timer.delay > 2000);
+  assert.ok(timeout, "a stalled request needs a deadline");
+  timeout.callback();
+  await settle();
+  assert.equal(game.elements.get("create-match-button").disabled, false);
+  assert.equal(game.elements.get("create-match-button").textContent, "Create game");
+  assert.equal(game.elements.get("create-match-status").textContent, "");
+  assert.equal(game.elements.get("match-error").hidden, false);
+  assert.match(game.elements.get("match-error").textContent, /too long to respond/);
+  assert.equal(game.elements.get("match-setup").hidden, false);
+  await game.submit("create-match");
+  assert.equal(game.calls.length, 2);
+  assert.equal(game.elements.get("room-code").textContent, "ABCD");
+  assert.equal(game.elements.get("match-error").hidden, true);
+});
+
+test("a create error restores the button and shows the server's explanation", async (t) => {
+  const game = await start(t, { respond: () => Response.json({ error: "The dictionary service is unavailable." }, { status: 502 }) });
+  await game.submit("create-match");
+  assert.equal(game.elements.get("create-match-button").disabled, false);
+  assert.equal(game.elements.get("match-error").hidden, false);
+  assert.match(game.elements.get("match-error").textContent, /dictionary service is unavailable/);
+  assert.equal(game.elements.get("match-room").hidden, true);
+});
+
 test("a guest joining an invite opens the same separate game page", async (t) => {
   const game = await start(t, { roomCode: "abcd", initial: state() });
   assert.equal(game.calls[0].url, "/api/multiplayer/ABCD/join");
@@ -147,7 +189,7 @@ test("a guest joining an invite opens the same separate game page", async (t) =>
   assert.equal(game.timers.size, 0);
 });
 
-test("the game page resumes with a GET, shows a letter count and has no invite controls", async (t) => {
+test("the game page resumes with a GET and has no letter count or invite controls", async (t) => {
   const game = await start(t, { screen: "game", roomCode: "ABCD", initial: state() });
   assert.equal(game.calls[0].url, "/api/multiplayer/ABCD");
   assert.equal(game.calls[0].init.method, "GET");
@@ -156,7 +198,7 @@ test("the game page resumes with a GET, shows a letter count and has no invite c
   assert.equal(game.elements.has("match-setup"), false);
   assert.equal(game.elements.get("match-play").hidden, false);
   assert.equal(game.elements.get("match-definition").textContent, "Definition 1");
-  assert.equal(game.elements.get("match-length").textContent, "5 letters");
+  assert.equal(game.elements.has("match-length"), false);
   assert.equal(game.elements.get("match-audio").playCalls, 1);
   assert.equal(game.elements.get("match-answer").focusCalls, 1);
 });
@@ -194,7 +236,7 @@ test("each answer advances once with no correctness feedback or practice request
   assert.deepEqual(JSON.parse(game.calls[1].init.body), { position: 0, answer: "wrong" });
   assert.equal(game.elements.get("match-answer").value, "");
   assert.equal(game.elements.get("match-definition").textContent, "Definition 2");
-  assert.equal(game.elements.get("match-length").textContent, "6 letters");
+  assert.equal(game.elements.has("match-length"), false);
   assert.doesNotMatch(game.elements.get("match-status").textContent, /correct|wrong/i);
   game.setState(state({ answered: 2 }));
   await game.click("match-skip");
@@ -205,7 +247,7 @@ test("each answer advances once with no correctness feedback or practice request
   assert.equal(game.calls.every(({ url }) => !url.startsWith("/api/game/")), true);
 });
 
-test("both finishing reveals scores and answer review and stops polling", async (t) => {
+test("both finishing reveals scores and answer review and polls for the next round", async (t) => {
   const game = await start(t, { screen: "game", roomCode: "ABCD", initial: state({ answered: 2 }) });
   assert.equal(game.elements.get("match-results").hidden, true);
   assert.equal(game.elements.get("match-scores").children.length, 0);
@@ -220,7 +262,67 @@ test("both finishing reveals scores and answer review and stops polling", async 
   assert.equal(game.elements.get("match-players").hidden, true);
   assert.equal(game.elements.get("match-answer-review").children[0].children[0].textContent, "apple");
   assert.equal(game.elements.get("match-answer-review").children[0].children[1].textContent, "aple — Incorrect");
+  assert.equal(game.timers.size, 1);
+  const titleFocusCount = game.elements.get("match-results-title").focusCalls;
+  const firstScoreCard = game.elements.get("match-scores").children[0];
+  await game.poll();
+  assert.equal(game.elements.get("match-results-title").focusCalls, titleFocusCount);
+  assert.equal(game.elements.get("match-scores").children[0], firstScoreCard, "polling must not rebuild the results");
+});
+
+test("only the host selects a new list and both move to the new game after the guest is ready", async (t) => {
+  const game = await start(t, { screen: "game", roomCode: "ABCD", initial: state({ status: "complete" }) });
+  assert.equal(game.elements.get("rematch-host").hidden, false);
+  assert.equal(game.elements.get("rematch-guest").hidden, true);
+  game.elements.get("rematch-selection").value = "list:7";
+  game.setState(state({ status: "complete", rematch: { host_ready: true, selection_name: "Weekly words" } }));
+  await game.submit("rematch-host");
+  assert.equal(game.calls[1].url, "/api/multiplayer/ABCD/rematch");
+  assert.deepEqual(JSON.parse(game.calls[1].init.body), { list_id: 7 });
+  assert.equal(game.elements.get("rematch-start").disabled, true);
+  assert.match(game.elements.get("rematch-status").textContent, /Weekly words.*Waiting for your friend/);
+  await game.submit("rematch-host");
+  assert.equal(game.calls.length, 2);
+  game.setState(state({ status: "complete", rematch: { host_ready: true, guest_ready: true, game_url: "/multiplayer/WXYZ/play" } }));
+  await game.poll();
+  assert.equal(game.location.pathname, "/multiplayer/WXYZ/play");
   assert.equal(game.timers.size, 0);
+});
+
+test("the guest can click Play again before the host chooses and wait without another invite", async (t) => {
+  const game = await start(t, { screen: "game", roomCode: "ABCD", initial: state({ status: "complete", isHost: false }) });
+  assert.equal(game.elements.get("rematch-host").hidden, true);
+  assert.equal(game.elements.get("rematch-guest").hidden, false);
+  game.setState(state({ status: "complete", isHost: false, rematch: { guest_ready: true } }));
+  await game.click("rematch-guest");
+  assert.equal(game.calls[1].url, "/api/multiplayer/ABCD/play-again");
+  assert.equal(game.elements.get("rematch-guest").disabled, true);
+  assert.match(game.elements.get("rematch-status").textContent, /Waiting for the host/);
+  game.setState(state({ status: "complete", isHost: false, rematch: { host_ready: true, guest_ready: true, game_url: "/multiplayer/WXYZ/play" } }));
+  await game.poll();
+  assert.equal(game.location.pathname, "/multiplayer/WXYZ/play");
+  assert.equal(game.timers.size, 0);
+});
+
+test("a guest clicking Play again after the host is ready opens the next game immediately", async (t) => {
+  const game = await start(t, { screen: "game", roomCode: "ABCD", initial: state({ status: "complete", isHost: false, rematch: { host_ready: true, selection_name: "Hard" } }) });
+  game.setState(state({ status: "complete", isHost: false, rematch: { host_ready: true, guest_ready: true, game_url: "/multiplayer/WXYZ/play" } }));
+  await game.click("rematch-guest");
+  assert.equal(game.location.pathname, "/multiplayer/WXYZ/play");
+});
+
+test("failed rematch preparation preserves the selection and allows the host to try again", async (t) => {
+  const game = await start(t, { screen: "game", roomCode: "ABCD", respond: (_url, _init, count) => count === 2
+    ? Response.json({ error: "The dictionary service is unavailable." }, { status: 502 })
+    : Response.json(state({ status: "complete" })) });
+  game.elements.get("rematch-selection").value = "hard";
+  await game.submit("rematch-host");
+  assert.equal(game.elements.get("rematch-start").disabled, false);
+  assert.equal(game.elements.get("rematch-selection").value, "hard");
+  assert.match(game.elements.get("match-error").textContent, /dictionary service/);
+  assert.equal(game.elements.get("match-results").hidden, false);
+  await game.poll();
+  assert.match(game.elements.get("rematch-status").textContent, /dictionary service/);
 });
 
 for (const [scores, title] of [[[2, 2], "It's a tie!"], [[2, 1], "Host wins the round!"]]) {
@@ -263,7 +365,8 @@ test("in-flight submission blocks duplicate answers, skipping and overlapping po
   assert.equal(game.calls.length, 2);
   assert.equal(game.elements.get("match-submit").disabled, true);
   assert.equal(game.elements.get("match-skip").disabled, true);
-  assert.equal(game.timers.size, 0);
+  assert.equal(game.timers.size, 1, "only the request deadline is active; polling is paused");
+  assert.ok([...game.timers.values()][0].delay > 2000);
   finish(Response.json(state({ answered: 1 })));
   await settle();
   assert.equal(game.elements.get("match-submit").disabled, false);
