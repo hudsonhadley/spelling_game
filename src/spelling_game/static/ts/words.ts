@@ -257,7 +257,6 @@ form.addEventListener("submit", async event => {
 
 filter.addEventListener("change", render);
 window.addEventListener("pageshow", render);
-window.addEventListener("storage", render);
 
 render();
 
