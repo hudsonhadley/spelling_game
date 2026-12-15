@@ -72,7 +72,7 @@ for (const deleteButton of deleteButtons) {
   deleteButton.addEventListener("click", async () => {
     if (button.disabled) return;
     const url = deleteButton.dataset.deleteList;
-    if (!url || !window.confirm(`Delete "${deleteButton.dataset.listName}"? This cannot be undone.`)) return;
+    if (!url || !window.confirm(`Delete "${deleteButton.dataset.listName}"? The list will be removed for everyone who can access it. Its words stay saved. This cannot be undone.`)) return;
     setBusy(true);
     status.textContent = "Deleting word list...";
     errors.replaceChildren();
@@ -96,7 +96,7 @@ for (const deleteButton of deleteButtons) {
       }
       if (!response.ok) throw new Error(result.error ?? "The list could not be deleted. Please try again.");
       status.textContent = "Word list deleted.";
-      window.location.href = "/word-lists";
+      window.location.href = window.location.pathname === "/words" ? "/words" : "/word-lists";
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : "The list could not be deleted. Please try again.";
     } finally {

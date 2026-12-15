@@ -41,6 +41,7 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
   const missedHistory = new Set(missedPractice ? words.map((_, index) => index + 1) : []);
   const timers = new Map();
   let timerId = 0;
+  let reloads = 0;
   elements.get("word-audio").playError = autoplayError;
   let activeId = null;
   const globals = {
@@ -50,7 +51,7 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
       createElement: () => new Element(),
     },
     window: {
-      location: { search: missedPractice ? "?practice=missed" : listId !== null ? `?list_id=${listId}` : `?difficulty=${difficulty}`, pathname: "/game", reload() {} },
+      location: { search: missedPractice ? "?practice=missed" : listId !== null ? `?list_id=${listId}` : `?difficulty=${difficulty}`, pathname: "/game", reload() { reloads += 1; } },
       addEventListener() {},
       setTimeout(callback, duration) {
         const id = ++timerId;
@@ -132,6 +133,7 @@ async function startGame(t, { words = ["apple", "banana", "candle"], difficulty 
   return {
     elements, saved, calls, apiFailures, timers, missedHistory,
     get activeId() { return activeId; },
+    get reloads() { return reloads; },
     async advance(duration) {
       assert.equal(timers.size, 1, "one automatic advance should be scheduled");
       const [id, timer] = [...timers.entries()][0];
@@ -220,8 +222,10 @@ for (const difficulty of ["easy", "medium", "hard"]) {
     await game.click("reveal-word");
     await game.click("next-word");
     await game.answer("candle");
-    assert.equal(el("next-word").textContent, "See results");
-    await game.click("next-word");
+    assert.equal(el("next-word").disabled, true);
+    assert.equal(el("word-actions").hidden, true);
+    assert.equal(el("play-again").hidden, true);
+    await game.advance(1200);
     assert.equal(el("game-title").textContent, "Practice complete!");
     assert.equal(el("score").textContent, "1");
     assert.equal(el("word-total").textContent, "3");
@@ -248,7 +252,8 @@ test("an eight-word set saves misses and ends after eight distinct prompts", asy
       await game.answer(word);
     }
     assert.equal(game.elements.get("round-review").hidden, true);
-    await game.click("next-word");
+    if (index === words.length - 1) await game.advance(1200);
+    else await game.click("next-word");
   }
   assert.equal(game.calls.filter(({ url }) => url.startsWith("/api/game/word?")).length, 8);
   assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
@@ -264,7 +269,8 @@ test("a named list practices all ten words once and saves corrected mistakes", a
     assert.match(game.elements.get("round").textContent, /^Weekly spelling/);
     if (index === 0) await game.answer("aple");
     await game.answer(word);
-    await game.click("next-word");
+    if (index === words.length - 1) await game.advance(1200);
+    else await game.click("next-word");
   }
   assert.equal(game.elements.get("word-total").textContent, "10");
   assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
@@ -279,8 +285,8 @@ test("repeated wrong guesses followed by a reveal finish the word and save it on
   await game.answer("appel");
   await game.click("reveal-word");
   assert.equal(game.elements.get("score").textContent, "0");
-  assert.equal(game.elements.get("next-word").textContent, "See results");
-  await game.click("next-word");
+  assert.equal(game.elements.get("next-word").disabled, true);
+  await game.advance(3500);
   assert.deepEqual(game.elements.get("missed-words").children.map((item) => item.textContent), ["apple"]);
   assert.deepEqual([...game.missedHistory], [1]);
   assert.deepEqual(JSON.parse(game.saved.get("spelling.stats")), { rounds: 1, correct: 0, total: 1 });
@@ -291,9 +297,9 @@ test("correcting the only word after a mistake finishes the set without bringing
   await game.answer("aple");
   await game.answer("apple");
   assert.equal(game.elements.get("score").textContent, "0");
-  assert.equal(game.elements.get("next-word").textContent, "See results");
+  assert.equal(game.elements.get("next-word").disabled, true);
   assert.equal(game.elements.get("round-review").hidden, true);
-  await game.click("next-word");
+  await game.advance(1200);
   assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
   assert.deepEqual([...game.missedHistory], [1]);
   assert.equal(game.calls.filter(({ url }) => url.startsWith("/api/game/word?")).length, 1);
@@ -301,10 +307,22 @@ test("correcting the only word after a mistake finishes the set without bringing
 
 test("a perfect set displays a first-try message and no missed words", async (t) => {
   const game = await startGame(t, { words: ["apple"] });
+  assert.equal(game.elements.get("play-again").hidden, true);
+  assert.equal(game.elements.get("home-after-game").hidden, true);
   await game.answer("apple");
-  await game.click("next-word");
+  assert.equal(game.elements.get("next-word").textContent, "Next word");
+  assert.equal(game.elements.get("word-actions").hidden, true);
+  await game.advance(1200);
   assert.match(game.elements.get("review-message").textContent, /first try/);
   assert.equal(game.elements.get("missed-words").hidden, true);
+  assert.equal(game.elements.get("round-review").hidden, false);
+  assert.equal(game.elements.get("play-again").hidden, false);
+  assert.equal(game.elements.get("home-after-game").hidden, false);
+  assert.equal(game.elements.get("spelling-form").hidden, true);
+  assert.equal(game.timers.size, 0);
+  assert.equal(game.reloads, 0);
+  await game.click("play-again");
+  assert.equal(game.reloads, 1);
 });
 
 test("running out of usable words after a reveal finishes with that word saved as missed", async (t) => {
@@ -333,14 +351,14 @@ test("a failed answer request can be retried without falsely counting a mistake"
   assert.equal(game.elements.get("game-error").hidden, false);
   assert.equal(game.elements.get("check-answer").disabled, false);
   await game.answer("apple");
-  await game.click("next-word");
+  await game.advance(1200);
   assert.match(game.elements.get("review-message").textContent, /first try/);
 });
 
 test("stats storage failure still shows completed results", async (t) => {
   const game = await startGame(t, { words: ["apple"], storageFails: true });
   await game.click("reveal-word");
-  await game.click("next-word");
+  await game.advance(3500);
   assert.equal(game.elements.get("round-review").hidden, false);
   assert.match(game.elements.get("audio-status").textContent, /could not be saved/);
 });
@@ -352,6 +370,26 @@ test("an empty set offers a retry and does not save a completed round", async (t
   assert.equal(game.saved.size, 0);
 });
 
+test("a wrong answer in missed-word practice allows a retry and keeps the word saved", async (t) => {
+  const game = await startGame(t, { words: ["apple"], missedPractice: true });
+  const el = (id) => game.elements.get(id);
+  await game.answer("aple");
+  assert.equal(el("game-error").hidden, true);
+  assert.match(el("feedback").textContent, /Try again/);
+  assert.equal(el("answer").disabled, false);
+  assert.equal(el("check-answer").disabled, false);
+  assert.equal(game.timers.size, 0);
+  await game.answer("apple");
+  assert.equal(el("game-error").hidden, true);
+  assert.match(el("feedback").textContent, /stays in your missed-word list/);
+  const answers = game.calls.filter(({ url }) => url === "/api/game/answer");
+  assert.deepEqual(answers.map(({ init }) => JSON.parse(init.body).had_mistake), [false, true]);
+  await game.advance(1200);
+  assert.deepEqual([...game.missedHistory], [1]);
+  assert.equal(el("score").textContent, "0");
+  assert.equal(el("game-title").textContent, "Practice complete!");
+});
+
 test("personal practice plays all 25 words once and retains only new mistakes", async (t) => {
   const words = Array.from({ length: 25 }, (_, index) => "review" + String.fromCharCode(97 + index));
   const game = await startGame(t, { words, missedPractice: true });
@@ -361,7 +399,8 @@ test("personal practice plays all 25 words once and retains only new mistakes", 
     assert.doesNotMatch(game.elements.get("round").textContent, /Review/);
     if (index === 0) await game.answer("wrong");
     await game.answer(word);
-    await game.click("next-word");
+    if (index === words.length - 1) await game.advance(1200);
+    else await game.click("next-word");
   }
   assert.equal(game.elements.get("word-total").textContent, "25");
   assert.equal(game.calls.filter(({ url }) => url.startsWith("/api/game/word?")).length, 25);
@@ -378,7 +417,8 @@ test("a perfect missed-word set plays every remaining word as the saved list shr
     assert.equal(game.activeId, index + 1);
     assert.equal(game.elements.get("word-total").textContent, "3");
     await game.answer(word);
-    await game.click("next-word");
+    if (index === 2) await game.advance(1200);
+    else await game.click("next-word");
   }
   assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
   assert.equal(game.missedHistory.size, 0);
@@ -390,7 +430,7 @@ test("revealed words stay in missed history without returning later in the set",
   await game.click("reveal-word");
   await game.click("next-word");
   await game.answer("banana");
-  await game.click("next-word");
+  await game.advance(1200);
   assert.equal(game.elements.get("game-title").textContent, "Practice complete!");
   assert.deepEqual([...game.missedHistory], [1]);
 });

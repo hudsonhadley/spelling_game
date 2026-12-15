@@ -63,6 +63,8 @@ const els = {
   feedback: byId<HTMLElement>("feedback"),
   revealButton: byId<HTMLButtonElement>("reveal-word"),
   nextButton: byId<HTMLButtonElement>("next-word"),
+  wordActions: byId<HTMLElement>("word-actions"),
+  playAgainButton: byId<HTMLButtonElement>("play-again"),
   homeButton: byId<HTMLAnchorElement>("home-after-game"),
   review: byId<HTMLElement>("round-review"),
   reviewMessage: byId<HTMLElement>("review-message"),
@@ -235,8 +237,8 @@ function finishWord(feedbackDuration: number): void {
   els.answer.disabled = true;
   els.checkButton.disabled = true;
   els.revealButton.disabled = true;
-  els.nextButton.disabled = false;
-  els.nextButton.textContent = round.complete ? "See results" : "Next word";
+  els.nextButton.disabled = round.complete;
+  els.wordActions.hidden = round.complete;
   updateRoundLabel();
   advanceTimer = window.setTimeout(onNext, feedbackDuration);
 }
@@ -259,6 +261,8 @@ function finishRound(): void {
     return;
   }
   complete = true;
+  window.clearTimeout(advanceTimer);
+  advanceTimer = undefined;
   stopAudio();
   updateRoundLabel();
   els.title.textContent = "Practice complete!";
@@ -270,8 +274,10 @@ function finishRound(): void {
       : `You finished ${round.total} ${round.total === 1 ? "word" : "words"}! ${round.score} correct on the first try.`,
     "success",
   );
-  els.nextButton.textContent = "Play again";
-  els.nextButton.disabled = false;
+  els.wordActions.hidden = true;
+  els.form.hidden = true;
+  els.playButton.hidden = true;
+  els.playAgainButton.hidden = false;
   els.homeButton.hidden = false;
   els.playButton.disabled = true;
   els.answer.disabled = true;
@@ -296,7 +302,7 @@ function finishRound(): void {
   els.missedWords.hidden = missedWords.length === 0;
   els.review.hidden = false;
   saveStats();
-  els.nextButton.focus();
+  els.playAgainButton.focus();
 }
 
 // ---- game flow -----------------------------------------------------------
@@ -448,6 +454,9 @@ els.audio.addEventListener("error", () => {
 els.form.addEventListener("submit", (event) => void checkAnswer(event));
 els.revealButton.addEventListener("click", () => void revealWord());
 els.nextButton.addEventListener("click", onNext);
+els.playAgainButton.addEventListener("click", () => {
+  if (complete) window.location.reload();
+});
 window.addEventListener("pagehide", stopAudio);
 
 // Start the round straight away; the difficulty was chosen on the home page.

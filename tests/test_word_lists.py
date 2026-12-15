@@ -83,6 +83,9 @@ class WordListTests(unittest.TestCase):
     def delete_list(self, list_id):
         return self.client.delete(f"/api/word-lists/{list_id}", headers={"X-CSRFToken": self.token})
 
+    def delete_word(self, word_id):
+        return self.client.delete(f"/api/words/{word_id}", headers={"X-CSRFToken": self.token})
+
     def saved_list(self, list_id):
         with self.app.app_context(), game_database() as db:
             selected = dict(db.execute("SELECT * FROM word_lists WHERE id = ?", (list_id,)).fetchone())
@@ -468,16 +471,114 @@ class WordListTests(unittest.TestCase):
         self.assertEqual(self.counts(), counts)
         self.lookup.assert_not_called()
 
-    def test_admins_can_delete_their_own_lists_but_unowned_legacy_lists_are_not_theirs(self):
+    def test_admins_can_delete_owned_legacy_and_other_admins_shared_lists(self):
         owned = self.create_list("My shared list", ["forest"]).get_json()["id"]
+        with self.app.app_context(), _accounts() as accounts:
+            second_admin = accounts.execute("""
+                INSERT INTO users (username, email, password_hash, role)
+                VALUES ('Second admin', 'second-admin@example.com', 'unused', 'admin')
+            """).lastrowid
         with self.app.app_context(), game_database() as db:
             legacy = db.execute("INSERT INTO word_lists (name) VALUES ('Legacy shared list')").lastrowid
+            other_shared = db.execute("INSERT INTO word_lists (name, owner_id) VALUES ('Other admin list', ?)",
+                                      (second_admin,)).lastrowid
         html = self.client.get("/word-lists").get_data(as_text=True)
         self.assertIn(f'data-delete-list="/api/word-lists/{owned}"', html)
-        self.assertNotIn(f'data-delete-list="/api/word-lists/{legacy}"', html)
-        self.assertEqual(self.delete_list(legacy).status_code, 403)
+        self.assertIn(f'data-delete-list="/api/word-lists/{legacy}"', html)
+        library = self.client.get("/words").get_data(as_text=True)
+        self.assertIn(f'data-delete-list="/api/word-lists/{other_shared}"', library)
+        self.assertIn(f'data-delete-list="/api/word-lists/{legacy}"', library)
+        self.use_account(self.player_id)
+        for list_id in (owned, legacy, other_shared):
+            self.assertEqual(self.delete_list(list_id).status_code, 403)
+        self.use_account(self.admin_id)
+        self.assertEqual(self.delete_list(legacy).status_code, 200)
+        self.assertEqual(self.delete_list(other_shared).status_code, 200)
         self.assertEqual(self.delete_list(owned).status_code, 200)
-        self.assertEqual([item["id"] for item in self.client.get("/api/word-lists").get_json()["lists"]], [legacy])
+        self.assertEqual(self.client.get("/api/word-lists").get_json()["lists"], [])
+
+    def test_admin_word_deletion_removes_memberships_and_history_but_preserves_frozen_matches(self):
+        shared = self.create_list("Shared challenge", ["calendar", "forest"]).get_json()["id"]
+        other_shared = self.create_list("Another challenge", ["calendar", "candle"]).get_json()["id"]
+        word_id = next(word["id"] for word in self.saved_list(shared)[1] if word["spelling"] == "calendar")
+        self.client.post("/api/game/reveal", json={"id": word_id}, headers={"X-CSRFToken": self.token})
+        created = self.client.post("/api/multiplayer", json={"list_id": shared}, headers={"X-CSRFToken": self.token})
+        self.assertEqual(created.status_code, 201)
+        code = created.get_json()["code"]
+        self.use_account(self.player_id)
+        personal = self.create_list("Private challenge", ["calendar", "quasar"]).get_json()["id"]
+        self.client.post("/api/game/reveal", json={"id": word_id}, headers={"X-CSRFToken": self.token})
+        self.use_account(self.admin_id)
+        html = self.client.get("/words").get_data(as_text=True)
+        rows = json.loads(unescape(re.search(r'data-words="([^"]+)"', html).group(1)))
+        self.assertTrue(next(row["can_delete"] for row in rows if row["id"] == word_id))
+        before = self.counts()
+        self.lookup.reset_mock()
+        self.audio.reset_mock()
+        self.assertEqual(self.delete_word(word_id).get_json(), {"deleted": True})
+        self.assertEqual(self.counts(), (before[0] - 1, before[1], before[2] - 3))
+        for list_id in (shared, other_shared, personal):
+            self.assertNotIn("calendar", [word["spelling"] for word in self.saved_list(list_id)[1]])
+        with self.app.app_context(), game_database() as db:
+            self.assertIsNone(db.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone())
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM missed_word_history WHERE spelling = 'calendar'").fetchone()[0], 0)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            frozen = [dict(row) for row in db.execute("SELECT * FROM multiplayer_words WHERE code = ? ORDER BY position", (code,))]
+        self.assertIn("calendar", [word["spelling"] for word in frozen])
+        self.assertEqual(self.delete_word(word_id).status_code, 404)
+        # Startup seeding must not restore a deliberately deleted built-in word.
+        with self.app.app_context():
+            init_game_database()
+            with game_database() as db:
+                self.assertIsNone(db.execute("SELECT id FROM words WHERE spelling = 'calendar'").fetchone())
+        for account in (self.other_id, self.admin_id):
+            self.use_account(account)
+            if account == self.other_id:
+                joined = self.client.post(f"/api/multiplayer/{code}/join", json={}, headers={"X-CSRFToken": self.token})
+                self.assertEqual(joined.status_code, 200)
+                audio_url = joined.get_json()["prompt"]["audio_url"]
+                self.assertEqual(self.client.get(audio_url).data, b"ID3-test-pronunciation")
+            for position, word in enumerate(frozen):
+                answered = self.client.post(f"/api/multiplayer/{code}/answer", json={"position": position, "answer": word["spelling"]}, headers={"X-CSRFToken": self.token})
+                self.assertEqual(answered.status_code, 200)
+        self.assertEqual(answered.get_json()["status"], "complete")
+        self.lookup.assert_not_called()
+        self.audio.assert_not_called()
+        self.assertEqual(self.create_list("Explicitly re-added", ["calendar"]).status_code, 201)
+
+    def test_global_word_deletion_requires_admin_csrf_and_shared_library_access(self):
+        self.use_account(self.player_id)
+        private = self.create_list("Personal words", ["quasar"]).get_json()["id"]
+        private_word = self.saved_list(private)[1][0]["id"]
+        self.assertEqual(self.delete_word(private_word).status_code, 403)
+        with self.app.app_context(), game_database() as db:
+            builtin = db.execute("SELECT id FROM words WHERE spelling = 'friend'").fetchone()[0]
+            # An invited admin may have a private word saved in practice history.
+            db.execute("INSERT INTO missed_word_history (user_id, spelling) VALUES (?, 'quasar')", (self.admin_id,))
+        self.assertEqual(self.delete_word(builtin).status_code, 403)
+        self.use_account(self.admin_id)
+        before = self.counts()
+        self.assertEqual(self.client.delete(f"/api/words/{builtin}").status_code, 400)
+        self.assertEqual(self.delete_word(private_word).status_code, 404)
+        html = self.client.get("/words").get_data(as_text=True)
+        rows = json.loads(unescape(re.search(r'data-words="([^"]+)"', html).group(1)))
+        self.assertFalse(next(row["can_delete"] for row in rows if row["id"] == private_word))
+        for raw in ("0", "999999", "9999999999999999999999999", "bad", "-1"):
+            self.assertEqual(self.delete_word(raw).status_code, 404)
+        with self.client.session_transaction() as session:
+            session.pop("user_id")
+        self.assertEqual(self.delete_word(builtin).status_code, 401)
+        self.assertEqual(self.counts(), before)
+        self.assertEqual(self.saved_list(private)[1][0]["spelling"], "quasar")
+
+    def test_admin_can_delete_a_word_with_no_difficulty_and_empty_its_shared_list(self):
+        list_id = self.create_list("One word", ["quasar"]).get_json()["id"]
+        word_id = self.saved_list(list_id)[1][0]["id"]
+        response = self.delete_word(word_id)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.saved_list(list_id)[1], [])
+        self.assertEqual(self.client.get(f"/api/game/word?list_id={list_id}").get_json()["available"], 0)
+        self.assertEqual(self.delete_list(list_id).status_code, 200)
 
     def test_invalid_or_unknown_list_ids_do_not_fall_back_to_easy(self):
         for raw in ("", "bad", "0", "-1", "9999999999999999999999999"):

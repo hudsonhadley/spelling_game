@@ -61,12 +61,16 @@ WORD_LIST_MEMBERS_SCHEMA = """
     )
 """
 
-WORD_ACCESS = """
+WORD_LIBRARY_ACCESS = """
     (words.difficulty IS NOT NULL OR EXISTS (
         SELECT 1 FROM word_list_words AS members
         JOIN word_lists AS lists ON lists.id = members.list_id
         WHERE members.word_id = words.id AND (lists.is_shared = 1 OR lists.owner_id = :user_id)
-    ) OR EXISTS (
+    ))
+"""
+
+WORD_ACCESS = f"""
+    ({WORD_LIBRARY_ACCESS} OR EXISTS (
         SELECT 1 FROM missed_word_history AS history
         WHERE history.spelling = words.spelling AND history.user_id = :user_id
     ))
@@ -210,6 +214,13 @@ def init_game_database():
             )
         """)
 
+        # Built-in words are seeded on startup; remember deliberate deletions.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS deleted_words (
+                spelling TEXT PRIMARY KEY COLLATE NOCASE
+            )
+        """)
+
         db.execute("""
             CREATE TABLE IF NOT EXISTS multiplayer_games (
                 code TEXT PRIMARY KEY CHECK (length(code) = 4 AND code NOT GLOB '*[^A-Z]*'),
@@ -264,11 +275,12 @@ def init_game_database():
             )
         """)
 
+        deleted = {row["spelling"].lower() for row in db.execute("SELECT spelling FROM deleted_words")}
         db.executemany(
             """
             INSERT INTO words (spelling, difficulty)
             VALUES (?, ?)
             ON CONFLICT(spelling) DO NOTHING
             """,
-            [(word.text, word.difficulty) for word in WORDS]
+            [(word.text, word.difficulty) for word in WORDS if word.text.lower() not in deleted]
         )

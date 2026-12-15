@@ -1,8 +1,10 @@
 """Missed-word history belongs to one account and never reveals an active match."""
 
+import json
 import re
 import tempfile
 import unittest
+from html import unescape
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -172,6 +174,32 @@ class MissedWordTests(unittest.TestCase):
             })
         self.assertEqual(self.history(), [])
         self.assertEqual(self.clients[0].get("/game?practice=missed").location, "/")
+
+    def test_missed_practice_bypasses_the_old_cached_round_helper(self):
+        self.post("/api/game/reveal", {"id": self.words[0]["id"]})
+        response = self.clients[0].get("/game?practice=missed")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        html = response.get_data(as_text=True)
+        import_map = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
+        entry_script = re.search(r'<script type="module" src="([^"]+)"', html)
+        self.assertLess(import_map.start(), entry_script.start())
+        helper_url = json.loads(import_map.group(1))["imports"]["/static/dist/practice-round.js"]
+        self.assertEqual(urlsplit(helper_url).path, "/static/dist/practice-round.js")
+        self.assertTrue(parse_qs(urlsplit(helper_url).query)["v"][0])
+
+        # Use test assets so this check also works before the first npm build.
+        with tempfile.TemporaryDirectory() as directory:
+            self.app.static_folder = directory
+            output = Path(directory) / "dist"
+            output.mkdir()
+            for filename in ("game.js", "practice-round.js"):
+                (output / filename).write_text("export const build = 'current';", encoding="utf-8")
+            for url in (unescape(entry_script.group(1)), helper_url):
+                with self.clients[0].get(url) as asset:
+                    self.assertEqual(asset.status_code, 200)
+                    self.assertIn(b"'current'", asset.data)
+                    self.assertEqual(asset.headers["Cache-Control"], "no-store")
 
     def test_invalid_missed_practice_answers_cannot_change_history(self):
         self.post("/api/game/reveal", {"id": self.words[0]["id"]})

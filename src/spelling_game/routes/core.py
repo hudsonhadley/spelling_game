@@ -2,7 +2,7 @@
 
 from flask import abort, flash, redirect, render_template, request, url_for
 
-from spelling_game.db import WORD_ACCESS, game_database, get_missed_word_count, get_recent_missed_words, get_word_list, get_word_lists, parse_list_id
+from spelling_game.db import WORD_ACCESS, WORD_LIBRARY_ACCESS, game_database, get_missed_word_count, get_recent_missed_words, get_word_list, get_word_lists, parse_list_id
 from spelling_game.routes import core_bp
 from spelling_game.routes.auth import ADMIN, admin_required, can_edit_word_list, get_current_user, login_required
 from spelling_game.word_bank import DIFFICULTIES
@@ -68,7 +68,7 @@ def game():
         with game_database() as db:
             if get_word_list(db, list_id, get_current_user()["id"]) is None:
                 abort(404)
-    return render_template("game.html")
+    return render_template("game.html"), {"Cache-Control": "no-store"}
 
 
 @core_bp.get("/word-lists")
@@ -96,7 +96,9 @@ def my_word_lists(list_id=None):
         selected_list=selected,
         list_words="\n".join(spellings),
         word_lists=get_word_lists(owner_id=user["id"], include_unowned=user["role"] == ADMIN),
-        deletable_list_ids={item["id"] for item in get_word_lists(owner_id=user["id"])},
+        deletable_list_ids={item["id"] for item in get_word_lists(
+            owner_id=user["id"], include_unowned=user["role"] == ADMIN,
+        )},
     )
     return response, {"Cache-Control": "no-store"}
 
@@ -112,6 +114,7 @@ def words():
                 id,
                 spelling AS word,
                 difficulty,
+                {WORD_LIBRARY_ACCESS} AS can_delete,
                 recording_audio IS NOT NULL AS has_recording
             FROM words
             WHERE {WORD_ACCESS}
@@ -131,6 +134,7 @@ def words():
             "id": row["id"],
             "word": row["word"],
             "difficulty": row["difficulty"],
+            "can_delete": bool(row["can_delete"]),
             "has_recording": bool(row["has_recording"]),
             "list_ids": list_ids.get(row["id"], []),
             "audio_url": url_for(
@@ -141,10 +145,12 @@ def words():
         for row in rows
     ]
 
+    visible_lists = get_word_lists(user_id=user["id"])
     return render_template(
         "words.html",
         built_in_words=built_in_words,
-        word_lists=get_word_lists(user_id=user["id"]),
+        word_lists=visible_lists,
+        deletable_list_ids={item["id"] for item in visible_lists},
         editable_list_ids={word_list["id"] for word_list in get_word_lists(
             owner_id=get_current_user()["id"], include_unowned=True,
         )},

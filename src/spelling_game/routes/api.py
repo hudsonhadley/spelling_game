@@ -25,8 +25,8 @@ from flask import Response, jsonify, request, url_for
 
 from spelling_game import dictionary, word_bank, word_lists
 from spelling_game.routes import api_bp
-from spelling_game.routes.auth import can_edit_word_list, get_current_user
-from spelling_game.db import MISSED_WORD_LIMIT, game_database, get_recent_missed_words, get_visible_word, get_word_list, get_word_lists, parse_list_id, remember_missed_words
+from spelling_game.routes.auth import can_delete_word_list, can_edit_word_list, get_current_user
+from spelling_game.db import MISSED_WORD_LIMIT, WORD_LIBRARY_ACCESS, game_database, get_recent_missed_words, get_visible_word, get_word_list, get_word_lists, parse_list_id, remember_missed_words
 from spelling_game.routes.auth import ADMIN
 from spelling_game.forms import AddWordForm
 
@@ -415,6 +415,30 @@ def add_word():
     ), 201
 
 
+@api_bp.delete("/words/<int:word_id>")
+@api_login_required
+def delete_word(word_id):
+    user = get_current_user()
+    if user["role"] != ADMIN:
+        return _error("Admin access required.", 403)
+    if parse_list_id(word_id) is None:
+        return _error("Word not found.", 404)
+    with game_database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        word = db.execute(f"""
+            SELECT words.spelling FROM words
+            WHERE words.id = :word_id AND {WORD_LIBRARY_ACCESS}
+        """, {"word_id": word_id, "user_id": user["id"]}).fetchone()
+        if word is None:
+            return _error("Word not found in the shared library or your lists.", 404)
+        db.execute("INSERT OR IGNORE INTO deleted_words (spelling) VALUES (?)", (word["spelling"],))
+        db.execute("DELETE FROM missed_word_history WHERE spelling = ?", (word["spelling"],))
+        # List memberships cascade; frozen multiplayer prompts have their own
+        # definitions and recordings and remain playable after library deletion.
+        db.execute("DELETE FROM words WHERE id = ?", (word_id,))
+    return jsonify(deleted=True)
+
+
 @api_bp.get("/word-lists")
 @api_login_required
 def list_word_lists():
@@ -441,11 +465,11 @@ def delete_word_list(list_id):
     user = get_current_user()
     with game_database() as db:
         db.execute("BEGIN IMMEDIATE")
-        selected = db.execute("SELECT owner_id FROM word_lists WHERE id = ?", (list_id,)).fetchone()
+        selected = db.execute("SELECT owner_id, is_shared FROM word_lists WHERE id = ?", (list_id,)).fetchone()
         if selected is None:
             return _error("Word list not found.", 404)
-        if selected["owner_id"] != user["id"]:
-            return _error("You can only delete word lists you created.", 403)
+        if not can_delete_word_list(user, selected):
+            return _error("You can only delete your own lists. Admins can also delete shared lists.", 403)
         # Memberships cascade; reusable words, missed history and frozen matches
         # stay intact when the custom list is removed.
         db.execute("DELETE FROM word_lists WHERE id = ?", (list_id,))

@@ -12,7 +12,7 @@ def create_app(config: Any = None):
 
     `config` is a config object or class; if omitted, get_config() supplies it.
     """
-    from flask import Flask
+    from flask import Flask, request
 
     flask_app = Flask(__name__)
 
@@ -21,6 +21,13 @@ def create_app(config: Any = None):
 
         config = get_config()
     flask_app.config.from_object(config)
+
+    @flask_app.after_request
+    def refresh_client_modules(response):
+        # Entry scripts and their imported helpers must come from the same build.
+        if request.endpoint == "static" and request.view_args.get("filename", "").startswith("dist/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     if flask_app.config.get("MAX_CONTENT_LENGTH") is None:
         flask_app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024

@@ -34,7 +34,7 @@ async function startForm(t, response = Response.json({ id: 7, name: "Week one", 
   elements.get("list-words").value = "butterfly\nforest";
   const calls = [];
   const confirmations = [];
-  const deleteButtons = page === "admin" ? [] : [7, 8].map((id) => {
+  const deleteButtons = [7, 8].map((id) => {
     const element = new Element();
     element.dataset.deleteList = `/api/word-lists/${id}`;
     element.dataset.listName = id === 7 ? "Week one" : "Week two";
@@ -83,6 +83,11 @@ async function startForm(t, response = Response.json({ id: 7, name: "Week one", 
     },
     async delete(index = 0) {
       deleteButtons[index].dispatchEvent(new Event("click"));
+      await settle();
+    },
+    async deleteWord(index = 0) {
+      const row = elements.get("word-list").children[index];
+      row.children[3].children[0].dispatchEvent(new Event("click"));
       await settle();
     },
   };
@@ -253,6 +258,83 @@ test("a non-JSON delete failure restores the controls without navigating", async
   assert.equal(form.location.href, "");
   assert.match(form.elements.get("list-status").textContent, /502/);
   assert.equal(form.deleteButtons.every((button) => !button.disabled), true);
+});
+
+test("an admin deleting a shared list returns to the word library", async (t) => {
+  const form = await startForm(t, Response.json({ deleted: true }));
+  await form.delete();
+  assert.match(form.confirmations[0], /words stay saved/);
+  assert.equal(form.calls[0].init.method, "DELETE");
+  assert.equal(form.location.href, "/words");
+});
+
+const deletableWords = [
+  { id: 1, word: "friend", difficulty: "easy", list_ids: [7], has_recording: true, audio_url: "/audio/1", can_delete: true },
+  { id: 2, word: "calendar", difficulty: "medium", list_ids: [7], has_recording: true, audio_url: "/audio/2", can_delete: true },
+];
+
+test("an admin confirms global word deletion and sends an authenticated DELETE", async (t) => {
+  const form = await startForm(t, Response.json({ deleted: true }), deletableWords);
+  await form.deleteWord();
+  assert.match(form.confirmations[0], /Delete "friend"/);
+  assert.match(form.confirmations[0], /every word list/);
+  assert.equal(form.calls.length, 1);
+  assert.equal(form.calls[0].url, "/api/words/1");
+  assert.equal(form.calls[0].init.method, "DELETE");
+  assert.equal(form.calls[0].init.headers["X-CSRFToken"], "form-csrf-token");
+  assert.equal(form.reloads, 1);
+});
+
+test("canceling word deletion keeps the library and sends no request", async (t) => {
+  const form = await startForm(t, undefined, deletableWords, [], "admin", false);
+  await form.deleteWord();
+  assert.equal(form.calls.length, 0);
+  assert.equal(form.elements.get("word-list").children.length, 2);
+  assert.equal(form.reloads, 0);
+});
+
+test("an in-flight word deletion blocks duplicate deletes and restores controls on failure", async (t) => {
+  let finish;
+  const form = await startForm(t, new Promise((resolve) => { finish = resolve; }), deletableWords);
+  await form.deleteWord();
+  await form.deleteWord();
+  await form.deleteWord(1);
+  assert.equal(form.calls.length, 1);
+  assert.equal(form.confirmations.length, 1);
+  assert.equal(form.elements.get("save-word").disabled, true);
+  assert.equal(form.elements.get("filter").disabled, true);
+  assert.equal(form.elements.get("word-list").children.every(row => row.children[3].children[0].disabled), true);
+  finish(Response.json({ error: "Admin access required." }, { status: 403 }));
+  await settle();
+  assert.equal(form.reloads, 0);
+  assert.match(form.elements.get("status").textContent, /Admin access required/);
+  assert.equal(form.elements.get("save-word").disabled, false);
+  assert.equal(form.elements.get("filter").disabled, false);
+  assert.equal(form.elements.get("word-list").children.every(row => !row.children[3].children[0].disabled), true);
+});
+
+test("failed word deletion leaves the row available for retry", async (t) => {
+  const form = await startForm(t, (_url, _init, count) => count === 1
+    ? new Response("Unavailable", { status: 502 })
+    : Response.json({ deleted: true }), deletableWords);
+  await form.deleteWord();
+  assert.match(form.elements.get("status").textContent, /502/);
+  assert.equal(form.reloads, 0);
+  await form.deleteWord();
+  assert.equal(form.calls.length, 2);
+  assert.equal(form.reloads, 1);
+});
+
+test("word deletion redirects an expired session back to the admin library after login", async (t) => {
+  const form = await startForm(t, Response.json({ error: "Log in" }, { status: 401 }), deletableWords);
+  await form.deleteWord();
+  assert.equal(form.location.href, "/login?next=%2Fwords");
+  assert.equal(form.reloads, 0);
+});
+
+test("words available only through private practice history have no global delete control", async (t) => {
+  const form = await startForm(t, undefined, [{ ...deletableWords[0], can_delete: false }]);
+  assert.equal(form.elements.get("word-list").children[0].children[3].children.length, 0);
 });
 
 test("the admin library shows every membership once per word and preserves list filters", async (t) => {

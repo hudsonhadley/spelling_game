@@ -5,6 +5,7 @@ interface LibraryWord {
   list_ids: number[];
   has_recording: boolean;
   audio_url: string;
+  can_delete: boolean;
 }
 
 interface WordList {
@@ -43,7 +44,7 @@ const status = byId<HTMLParagraphElement>("status");
 
 const csrfToken = document.querySelector<HTMLMetaElement>(
   'meta[name="csrf-token"]',
-)?.content;
+)?.content ?? "";
 
 if (!csrfToken) {
   throw new Error("Missing CSRF token.");
@@ -64,6 +65,48 @@ function errorMessage(error: unknown): string {
 }
 
 let activeAudio: HTMLAudioElement | null = null;
+let busy = false;
+const deleteButtons: HTMLButtonElement[] = [];
+
+function setBusy(value: boolean): void {
+  busy = value;
+  saveButton.disabled = value;
+  filter.disabled = value;
+  for (const button of deleteButtons) button.disabled = value;
+}
+
+async function deleteWord(item: LibraryWord): Promise<void> {
+  if (busy || !window.confirm(
+    `Delete "${item.word}" from the database? This removes it from every word list and everyone's recent missed words. This cannot be undone.`,
+  )) return;
+  setBusy(true);
+  status.textContent = `Deleting ${item.word}...`;
+  try {
+    const response = await fetch(`/api/words/${item.id}`, {
+      method: "DELETE",
+      headers: { Accept: "application/json", "X-CSRFToken": csrfToken },
+      cache: "no-store",
+    });
+    if (response.status === 401) {
+      const back = window.location.pathname + window.location.search;
+      window.location.href = `/login?next=${encodeURIComponent(back)}`;
+      return;
+    }
+    let result: SaveResponse;
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error(`Request failed (${response.status}). The word could not be deleted. Please try again.`);
+    }
+    if (!response.ok) throw new Error(result.error ?? "The word could not be deleted. Please try again.");
+    status.textContent = "Word deleted.";
+    window.location.reload();
+  } catch (error) {
+    status.textContent = errorMessage(error);
+  } finally {
+    setBusy(false);
+  }
+}
 
 function playAudio(url: string): Promise<void> {
   if (activeAudio) {
@@ -101,6 +144,7 @@ function playAudio(url: string): Promise<void> {
 
 function render(): void {
   wordList.replaceChildren();
+  deleteButtons.length = 0;
 
   const words = builtInWords.filter(
     item => filter.value === "all" || (filter.value.startsWith("list:")
@@ -153,6 +197,20 @@ function render(): void {
 
     cell.append(button);
     row.append(cell);
+
+    const actions = document.createElement("td");
+    if (item.can_delete) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "btn btn-outline-danger btn-sm";
+      remove.textContent = "Delete word";
+      remove.disabled = busy;
+      remove.setAttribute("aria-label", `Delete ${item.word} from the database`);
+      remove.addEventListener("click", () => { void deleteWord(item); });
+      deleteButtons.push(remove);
+      actions.append(remove);
+    }
+    row.append(actions);
     wordList.append(row);
   }
 }
@@ -170,9 +228,9 @@ wordInput.addEventListener("input", () => {
 form.addEventListener("submit", async event => {
   event.preventDefault();
 
-  if (saveButton.disabled) return;
+  if (busy) return;
 
-  saveButton.disabled = true;
+  setBusy(true);
   status.textContent = "Checking pronunciation and saving word...";
 
   try {
@@ -251,7 +309,7 @@ form.addEventListener("submit", async event => {
   } catch (error) {
     status.textContent = errorMessage(error);
   } finally {
-    saveButton.disabled = false;
+    setBusy(false);
   }
 });
 

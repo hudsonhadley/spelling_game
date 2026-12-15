@@ -61,6 +61,14 @@ def can_edit_word_list(user, word_list):
     )
 
 
+def can_delete_word_list(user, word_list):
+    """Creators manage their lists; admins can also delete any shared list."""
+    return user is not None and (
+        word_list["owner_id"] == user["id"]
+        or (user["role"] == ADMIN and word_list["is_shared"])
+    )
+
+
 def _is_safe_next(target: str | None) -> bool:
     """Only allow redirects to paths on this site (prevents open redirects)."""
     if not target or not target.startswith("/"):
