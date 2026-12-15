@@ -19,7 +19,7 @@ class Element extends EventTarget {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 let scenario = 0;
 
-async function startForm(t, response = Response.json({ id: 7, name: "Week one", word_count: 2 }, { status: 201 }), libraryWords = null, wordLists = [], page = "admin") {
+async function startForm(t, response = Response.json({ id: 7, name: "Week one", word_count: 2 }, { status: 201 }), libraryWords = null, wordLists = [], page = "admin", confirmed = true) {
   const template = page === "admin" ? "words.html" : "word-lists.html";
   const html = await readFile(new URL(`../src/spelling_game/templates/${template}`, import.meta.url), "utf8");
   const elements = new Map();
@@ -33,18 +33,26 @@ async function startForm(t, response = Response.json({ id: 7, name: "Week one", 
   elements.get("list-name").value = "Week one";
   elements.get("list-words").value = "butterfly\nforest";
   const calls = [];
+  const confirmations = [];
+  const deleteButtons = page === "admin" ? [] : [7, 8].map((id) => {
+    const element = new Element();
+    element.dataset.deleteList = `/api/word-lists/${id}`;
+    element.dataset.listName = id === 7 ? "Week one" : "Week two";
+    return element;
+  });
   let reloads = 0;
   const location = { pathname: page === "admin" ? "/words" : page === "edit" ? "/word-lists/7/edit" : "/word-lists", search: "", href: "", reload() { reloads += 1; } };
   const globals = {
     document: {
       getElementById: (id) => elements.get(id),
       querySelector: () => ({ content: "form-csrf-token" }),
+      querySelectorAll: () => deleteButtons,
       createElement: () => new Element(),
     },
-    window: { location, addEventListener() {} },
+    window: { location, addEventListener() {}, confirm(message) { confirmations.push(message); return confirmed; } },
     fetch: async (url, init) => {
       calls.push({ url, init });
-      return await response;
+      return typeof response === "function" ? await response(url, init, calls.length) : await response;
     },
   };
   for (const [name, value] of Object.entries(globals)) {
@@ -67,10 +75,14 @@ async function startForm(t, response = Response.json({ id: 7, name: "Week one", 
     await import(libraryUrl.href);
   }
   return {
-    elements, calls, location,
+    elements, calls, location, confirmations, deleteButtons,
     get reloads() { return reloads; },
     async submit() {
       elements.get("list-form").dispatchEvent(new Event("submit", { cancelable: true }));
+      await settle();
+    },
+    async delete(index = 0) {
+      deleteButtons[index].dispatchEvent(new Event("click"));
       await settle();
     },
   };
@@ -160,6 +172,87 @@ test("an expired login returns to the personal edit page", async (t) => {
   const form = await startForm(t, Response.json({ error: "Log in" }, { status: 401 }), null, [], "edit");
   await form.submit();
   assert.equal(form.location.href, "/login?next=%2Fword-lists%2F7%2Fedit");
+});
+
+test("deleting a custom list confirms its name and sends one authenticated DELETE", async (t) => {
+  const form = await startForm(t, Response.json({ deleted: true }), null, [], "edit");
+  await form.delete();
+  assert.match(form.confirmations[0], /Delete "Week one"/);
+  assert.equal(form.calls.length, 1);
+  assert.equal(form.calls[0].url, "/api/word-lists/7");
+  assert.equal(form.calls[0].init.method, "DELETE");
+  assert.equal(form.calls[0].init.headers["X-CSRFToken"], "form-csrf-token");
+  assert.equal(form.calls[0].init.cache, "no-store");
+  assert.equal(form.location.href, "/word-lists", "deleting the open list must not reload its missing edit page");
+});
+
+test("canceling deletion leaves the list and the form untouched", async (t) => {
+  const form = await startForm(t, undefined, null, [], "personal", false);
+  await form.delete();
+  assert.equal(form.calls.length, 0);
+  assert.equal(form.location.href, "");
+  assert.equal(form.elements.get("list-name").value, "Week one");
+  assert.equal(form.elements.get("list-words").value, "butterfly\nforest");
+  assert.equal(form.elements.get("save-list").disabled, false);
+});
+
+test("an in-flight deletion blocks duplicate deletes and saving", async (t) => {
+  let finish;
+  const response = new Promise((resolve) => { finish = resolve; });
+  const form = await startForm(t, response, null, [], "personal");
+  await form.delete();
+  await form.delete();
+  await form.delete(1);
+  await form.submit();
+  assert.equal(form.calls.length, 1);
+  assert.equal(form.elements.get("save-list").disabled, true);
+  assert.equal(form.deleteButtons.every((button) => button.disabled), true);
+  assert.equal(form.elements.get("list-words").readOnly, true);
+  finish(Response.json({ deleted: true }));
+  await settle();
+  assert.equal(form.location.href, "/word-lists");
+});
+
+test("saving blocks deletion until the save request finishes", async (t) => {
+  let finish;
+  const form = await startForm(t, new Promise((resolve) => { finish = resolve; }), null, [], "edit");
+  await form.submit();
+  await form.delete();
+  assert.equal(form.calls.length, 1);
+  assert.equal(form.calls[0].init.method, "PUT");
+  assert.equal(form.confirmations.length, 0);
+  finish(Response.json({ id: 7 }));
+  await settle();
+  assert.equal(form.deleteButtons.every((button) => !button.disabled), true);
+});
+
+test("a failed deletion preserves the editor and can be retried", async (t) => {
+  const form = await startForm(t, (_url, _init, count) => count === 1
+    ? Response.json({ error: "The list could not be deleted." }, { status: 500 })
+    : Response.json({ deleted: true }), null, [], "edit");
+  await form.delete();
+  assert.equal(form.location.href, "");
+  assert.match(form.elements.get("list-status").textContent, /could not be deleted/);
+  assert.equal(form.elements.get("list-words").value, "butterfly\nforest");
+  assert.equal(form.elements.get("list-words").readOnly, false);
+  assert.equal(form.deleteButtons.every((button) => !button.disabled), true);
+  await form.delete();
+  assert.equal(form.calls.length, 2);
+  assert.equal(form.location.href, "/word-lists");
+});
+
+test("a deletion with an expired session returns to the editor after login", async (t) => {
+  const form = await startForm(t, Response.json({ error: "Log in" }, { status: 401 }), null, [], "edit");
+  await form.delete();
+  assert.equal(form.location.href, "/login?next=%2Fword-lists%2F7%2Fedit");
+});
+
+test("a non-JSON delete failure restores the controls without navigating", async (t) => {
+  const form = await startForm(t, new Response("Unavailable", { status: 502 }), null, [], "personal");
+  await form.delete();
+  assert.equal(form.location.href, "");
+  assert.match(form.elements.get("list-status").textContent, /502/);
+  assert.equal(form.deleteButtons.every((button) => !button.disabled), true);
 });
 
 test("the admin library shows every membership once per word and preserves list filters", async (t) => {

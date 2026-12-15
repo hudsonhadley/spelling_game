@@ -433,6 +433,25 @@ def update_word_list(list_id):
     return _save_word_list(list_id)
 
 
+@api_bp.delete("/word-lists/<int:list_id>")
+@api_login_required
+def delete_word_list(list_id):
+    if parse_list_id(list_id) is None:
+        return _error("Word list not found.", 404)
+    user = get_current_user()
+    with game_database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        selected = db.execute("SELECT owner_id FROM word_lists WHERE id = ?", (list_id,)).fetchone()
+        if selected is None:
+            return _error("Word list not found.", 404)
+        if selected["owner_id"] != user["id"]:
+            return _error("You can only delete word lists you created.", 403)
+        # Memberships cascade; reusable words, missed history and frozen matches
+        # stay intact when the custom list is removed.
+        db.execute("DELETE FROM word_lists WHERE id = ?", (list_id,))
+    return jsonify(deleted=True)
+
+
 def _save_word_list(list_id=None):
     user = get_current_user()
     creating = list_id is None

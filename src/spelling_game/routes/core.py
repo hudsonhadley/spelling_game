@@ -96,6 +96,7 @@ def my_word_lists(list_id=None):
         selected_list=selected,
         list_words="\n".join(spellings),
         word_lists=get_word_lists(owner_id=user["id"], include_unowned=user["role"] == ADMIN),
+        deletable_list_ids={item["id"] for item in get_word_lists(owner_id=user["id"])},
     )
     return response, {"Cache-Control": "no-store"}
 

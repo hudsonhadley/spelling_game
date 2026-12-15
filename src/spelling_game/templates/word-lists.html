@@ -39,12 +39,12 @@
       {% if word_lists %}<ul class="list-group list-group-flush">
         {% for list in word_lists %}<li class="list-group-item px-0 d-flex flex-wrap justify-content-between align-items-center gap-2">
           <div><strong>{{ list.name }}</strong><span class="text-body-secondary ms-2">{{ list.word_count }} {{ 'word' if list.word_count == 1 else 'words' }}</span></div>
-          <div class="d-flex gap-2"><a class="btn btn-outline-success btn-sm" href="{{ url_for('core.my_word_lists', list_id=list.id) }}">Edit list</a>{% if list.word_count %}<a class="btn btn-outline-success btn-sm" href="{{ url_for('core.game', list_id=list.id) }}">Play list</a>{% endif %}</div>
+          <div class="d-flex flex-wrap gap-2"><a class="btn btn-outline-success btn-sm" href="{{ url_for('core.my_word_lists', list_id=list.id) }}">Edit list</a>{% if list.word_count %}<a class="btn btn-outline-success btn-sm" href="{{ url_for('core.game', list_id=list.id) }}">Play list</a>{% endif %}{% if list.id in deletable_list_ids %}<button class="btn btn-outline-danger btn-sm" type="button" data-delete-list="{{ url_for('api.delete_word_list', list_id=list.id) }}" data-list-name="{{ list.name }}">Delete list</button>{% endif %}</div>
         </li>{% endfor %}
       </ul>{% else %}<p class="text-body-secondary mb-0">Create your first list above, then come back here to edit it.</p>{% endif %}
     </div></section>
-    <noscript><p class="alert alert-warning">Enable JavaScript to create and edit word lists.</p></noscript>
+    <noscript><p class="alert alert-warning">Enable JavaScript to create, edit, and delete word lists.</p></noscript>
   </main>
-  <script type="module" src="{{ url_for('static', filename='dist/word-lists.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='dist/word-lists.js', v='delete-lists-1') }}"></script>
 </body>
 </html>

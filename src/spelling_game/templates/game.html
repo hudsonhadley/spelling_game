@@ -18,7 +18,7 @@
         <div id="game-error" class="alert alert-danger" role="alert" hidden></div>
         <div class="d-flex justify-content-between align-items-center mb-3">
           <span class="badge text-bg-success" id="round">Loading...</span>
-          <span class="text-body-secondary">Mastered: <strong id="score">0</strong> / <span id="word-total">8</span></span>
+          <span class="text-body-secondary">Correct on first try: <strong id="score">0</strong> / <span id="word-total">8</span></span>
         </div>
         <section class="card border-0 shadow-sm rounded-4" aria-labelledby="game-title">
           <div class="card-body p-4 p-md-5">
@@ -26,7 +26,7 @@
             <h1 class="h2 fw-bold" id="game-title">What word do you hear?</h1>
             <p class="text-body-secondary">Listen to the word, then type its spelling below. Use Play word to hear it again.</p>
             {% if request.args.get('practice') == 'missed' %}<p class="small text-body-secondary">Words spelled correctly on the first try leave your missed-word list. Anything missed or revealed in this set stays for next time.</p>{% endif %}
-            <p class="small text-body-secondary">Keep trying after a wrong guess. Missed words and shown answers return near the end of the set, even if you correct a missed word now. Spell each returning word correctly to finish the set.</p>
+            <p class="small text-body-secondary">After a wrong guess, try again or choose Show answer. Missed and revealed words are saved to your recent missed words. Each word appears only once in this set.</p>
             <button class="btn btn-success btn-lg w-100 my-3" id="play-word" type="button" disabled>Play word</button>
             <audio id="word-audio" preload="auto"></audio>
             <p class="small text-body-secondary" id="audio-status" role="status">Loading your first word...</p>
@@ -42,13 +42,14 @@
             </form>
             <div class="mt-3" id="feedback" role="status" aria-live="polite" aria-atomic="true"></div>
             <section id="round-review" class="mt-4" aria-labelledby="review-title" hidden>
-              <h2 id="review-title" class="h5">Words that needed another try</h2>
+              <h2 id="review-title" class="h5">Missed words from this set</h2>
               <p id="review-message" class="text-body-secondary"></p>
               <ul id="missed-words" class="list-group"></ul>
             </section>
             <div class="d-flex flex-wrap gap-2 mt-3">
               <button class="btn btn-outline-secondary" id="reveal-word" type="button">Show answer</button>
               <button class="btn btn-success ms-auto" id="next-word" type="button" disabled>Next word</button>
+              <a class="btn btn-outline-success" id="home-after-game" href="{{ url_for('core.main') }}" hidden>Home</a>
             </div>
           </div>
         </section>
@@ -57,6 +58,6 @@
       </div>
     </div>
   </main>
-  <script type="module" src="{{ url_for('static', filename='dist/game.js', v='rematches-3') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='dist/game.js', v='results-home-6') }}"></script>
 </body>
 </html>

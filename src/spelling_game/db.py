@@ -216,6 +216,14 @@ def init_game_database():
                 selection_name TEXT NOT NULL
             )
         """)
+        game_columns = {column["name"] for column in db.execute("PRAGMA table_info(multiplayer_games)")}
+        if "host_last_seen" not in game_columns:
+            db.execute("ALTER TABLE multiplayer_games ADD COLUMN host_last_seen REAL NOT NULL DEFAULT 0")
+            db.execute("UPDATE multiplayer_games SET host_last_seen = unixepoch()")
+        if "host_departed_at" not in game_columns:
+            db.execute("ALTER TABLE multiplayer_games ADD COLUMN host_departed_at REAL")
+        if "host_left" not in game_columns:
+            db.execute("ALTER TABLE multiplayer_games ADD COLUMN host_left INTEGER NOT NULL DEFAULT 0 CHECK (host_left IN (0, 1))")
         db.execute("""
             CREATE TABLE IF NOT EXISTS multiplayer_rematches (
                 previous_code TEXT PRIMARY KEY REFERENCES multiplayer_games(code) ON DELETE CASCADE,

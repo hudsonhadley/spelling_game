@@ -17,7 +17,7 @@ export interface Match {
   invite_url: string;
   game_url: string;
   selection_name: string;
-  status: "waiting" | "playing" | "complete";
+  status: "waiting" | "playing" | "complete" | "host_left";
   total: number;
   answered: number;
   players: Player[];
@@ -47,6 +47,38 @@ export function playerName(player: Player): string {
   return `${player.name}${player.is_you ? " (you)" : ""}`;
 }
 
+export function trackHostPresence(getMatch: () => Match | null): { navigate: (path: string) => void } {
+  let changingRoom = false;
+  function notify(immediate: boolean): void {
+    const match = getMatch();
+    if (changingRoom || !match?.is_host || match.status === "host_left") return;
+    const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? "";
+    // Keep this request alive when the document is unloading. A failed request
+    // is covered by the server's host heartbeat timeout.
+    void fetch(`/api/multiplayer/${match.code}/leave`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+      body: JSON.stringify({ immediate }),
+      keepalive: true,
+      cache: "no-store",
+    }).catch(() => {});
+  }
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-leave-game]")) {
+    link.addEventListener("click", (event) => {
+      if (!event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey
+          && !event.shiftKey && !event.altKey) notify(true);
+    });
+  }
+  window.addEventListener("pagehide", () => notify(false));
+  window.addEventListener("pageshow", () => { changingRoom = false; });
+  return {
+    navigate(path: string): void {
+      changingRoom = true;
+      window.location.replace(path);
+    },
+  };
+}
+
 export async function api(path: string, body?: unknown): Promise<Match> {
   const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? "";
   const controller = new AbortController();
@@ -70,7 +102,12 @@ export async function api(path: string, body?: unknown): Promise<Match> {
     } catch {
       throw new ApiError(`Request failed (${response.status}). Please try again.`, response.status);
     }
-    if (!response.ok) throw new ApiError(result.error ?? `Request failed (${response.status}).`, response.status);
+    if (!response.ok) {
+      if (response.status === 410 && result.reason === "host_left") {
+        window.location.replace("/multiplayer?notice=host-left");
+      }
+      throw new ApiError(result.error ?? `Request failed (${response.status}).`, response.status);
+    }
     return result as Match;
   } catch (error) {
     if (controller.signal.aborted) {

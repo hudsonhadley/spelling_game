@@ -493,6 +493,130 @@ class MultiplayerTests(unittest.TestCase):
             self.assertEqual(self.post(0, f"/api/multiplayer/{code}/answer", data).status_code, 400)
         self.assertEqual(self.state(code).get_json()["answered"], 0)
 
+    def test_host_leaving_returns_the_guest_to_the_lobby_and_closes_the_game(self):
+        code = self.create()["code"]
+        self.join(code)
+        self.answer(code, 0, "wrong", 1)
+        left = self.post(0, f"/api/multiplayer/{code}/leave", {"immediate": True})
+        self.assertEqual(left.status_code, 200)
+        self.assertEqual(left.get_json()["status"], "host_left")
+        state = self.state(code, 1).get_json()
+        self.assertEqual(state["status"], "host_left")
+        self.assert_hidden(state)
+        self.assertNotIn("prompt", state)
+        for path in (f"/multiplayer/{code}", f"/multiplayer/{code}/play"):
+            self.assertEqual(self.clients[1].get(path).location, "/multiplayer?notice=host-left")
+        lobby = self.clients[1].get("/multiplayer?notice=host-left")
+        self.assertEqual(lobby.status_code, 200)
+        self.assertIn("The host left. You can create or join another game.", lobby.get_data(as_text=True))
+        self.assertEqual(self.clients[0].get(f"/multiplayer/{code}/play").location, "/multiplayer")
+        self.assertEqual(self.join(code).status_code, 410)
+        self.assertEqual(self.answer(code, 1, "banana", 1).status_code, 410)
+        self.assertEqual(self.clients[1].get(f"/api/multiplayer/{code}/audio/1").status_code, 403)
+        # An unfinished game never publishes scores or missed words.
+        self.assertEqual(self.clients[1].get("/api/game/missed-words").get_json()["words"], [])
+        with self.app.app_context(), game_database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM multiplayer_answers WHERE code = ?", (code,)).fetchone()[0], 1)
+
+    def test_closed_invites_cannot_add_a_new_guest(self):
+        code = self.create()["code"]
+        self.post(0, f"/api/multiplayer/{code}/leave", {"immediate": True})
+        response = self.join(code)
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(response.get_json()["reason"], "host_left")
+        with self.app.app_context(), game_database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM multiplayer_players WHERE code = ?", (code,)).fetchone()[0], 1)
+
+    def test_only_the_host_can_leave_and_leave_requests_require_csrf_and_valid_data(self):
+        code = self.create()["code"]
+        self.join(code)
+        path = f"/api/multiplayer/{code}/leave"
+        for player in (1, 2):
+            self.assertEqual(self.post(player, path, {"immediate": True}).status_code, 403)
+        for data in ({}, {"immediate": "true"}, {"immediate": 1}, []):
+            self.assertEqual(self.post(0, path, data).status_code, 400)
+        self.assertEqual(self.clients[0].post(path, json={"immediate": True}).status_code, 400)
+        self.assertEqual(self.post(0, "/api/multiplayer/1234/leave", {"immediate": True}).status_code, 400)
+        self.assertEqual(self.post(0, "/api/multiplayer/ZZZZ/leave", {"immediate": True}).status_code, 404)
+        with self.clients[2].session_transaction() as session:
+            session.pop("user_id")
+        self.assertEqual(self.post(2, path, {"immediate": True}).status_code, 401)
+        self.assertEqual(self.state(code, 1).get_json()["status"], "playing")
+
+    def test_host_refresh_recovers_within_grace_but_closing_the_tab_ends_the_game(self):
+        with patch("spelling_game.routes.multiplayer.current_time", return_value=1000) as clock:
+            code = self.create()["code"]
+            self.join(code)
+            clock.return_value = 1001
+            self.assertEqual(self.post(0, f"/api/multiplayer/{code}/leave", {"immediate": False}).status_code, 200)
+            clock.return_value = 1005
+            self.assertEqual(self.state(code, 1).get_json()["status"], "playing")
+            self.assertEqual(self.clients[0].get(f"/multiplayer/{code}/play").status_code, 200)
+            clock.return_value = 1007
+            self.assertEqual(self.state(code, 1).get_json()["status"], "playing")
+            clock.return_value = 1008
+            self.post(0, f"/api/multiplayer/{code}/leave", {"immediate": False})
+            clock.return_value = 1012
+            self.assertEqual(self.state(code, 1).get_json()["status"], "playing")
+            clock.return_value = 1013.1
+            self.assertEqual(self.state(code, 1).get_json()["status"], "host_left")
+            self.assertEqual(self.state(code).get_json()["status"], "host_left", "a closed room cannot be revived")
+
+    def test_host_heartbeat_covers_lost_unload_requests_and_guest_polls_cannot_keep_it_alive(self):
+        with patch("spelling_game.routes.multiplayer.current_time", return_value=1000) as clock:
+            code = self.create()["code"]
+            self.join(code)
+            clock.return_value = 1089
+            self.assertEqual(self.state(code, 1).get_json()["status"], "playing")
+            self.assertEqual(self.state(code).get_json()["status"], "playing")
+            clock.return_value = 1178
+            self.assertEqual(self.state(code, 1).get_json()["status"], "playing")
+            clock.return_value = 1180
+            self.assertEqual(self.state(code, 1).get_json()["status"], "host_left")
+
+    def test_leaving_results_closes_the_prepared_rematch_and_preserves_saved_answers(self):
+        code = self.completed_game()
+        self.post(0, f"/api/multiplayer/{code}/rematch", {"difficulty": "easy"})
+        next_code = self.next_code(code)
+        self.post(0, f"/api/multiplayer/{code}/leave", {"immediate": True})
+        self.assertEqual(self.state(code, 1).get_json()["status"], "host_left")
+        self.assertEqual(self.state(next_code).get_json()["status"], "host_left")
+        self.assertEqual(self.join(next_code).status_code, 410)
+        self.assertEqual(self.post(1, f"/api/multiplayer/{code}/play-again").status_code, 410)
+        with self.app.app_context(), game_database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM multiplayer_answers WHERE code = ?", (code,)).fetchone()[0], 6)
+
+    def test_waiting_on_results_keeps_the_prepared_round_alive_for_the_same_players(self):
+        with patch("spelling_game.routes.multiplayer.current_time", return_value=1000) as clock:
+            code = self.completed_game()
+            self.post(0, f"/api/multiplayer/{code}/rematch", {"difficulty": "easy"})
+            next_code = self.next_code(code)
+            clock.return_value = 1050
+            self.assertEqual(self.state(code).get_json()["status"], "complete")
+            clock.return_value = 1100
+            ready = self.post(1, f"/api/multiplayer/{code}/play-again")
+            self.assertEqual(ready.status_code, 200)
+            self.assertEqual(ready.get_json()["rematch"]["game_url"], f"/multiplayer/{next_code}/play")
+            self.assertEqual(self.state(next_code, 1).get_json()["status"], "playing")
+
+    def test_presence_migration_preserves_legacy_game_rows_and_runs_only_once(self):
+        self.app.config["GAME_DATABASE"] = str(Path(self.config.GAME_DATABASE).with_name("legacy-rooms.sqlite3"))
+        with self.app.app_context():
+            with game_database() as db:
+                db.execute("CREATE TABLE multiplayer_games (code TEXT PRIMARY KEY, selection_name TEXT NOT NULL)")
+                db.execute("INSERT INTO multiplayer_games VALUES ('ABCD', 'Saved game')")
+            init_game_database()
+            with game_database() as db:
+                game = dict(db.execute("SELECT * FROM multiplayer_games WHERE code = 'ABCD'").fetchone())
+                self.assertEqual(game["selection_name"], "Saved game")
+                self.assertGreater(game["host_last_seen"], 0)
+                self.assertIsNone(game["host_departed_at"])
+                self.assertEqual(game["host_left"], 0)
+                db.execute("UPDATE multiplayer_games SET host_left = 1 WHERE code = 'ABCD'")
+            init_game_database()
+            with game_database() as db:
+                self.assertEqual(db.execute("SELECT host_left FROM multiplayer_games WHERE code = 'ABCD'").fetchone()[0], 1)
+
     def test_dictionary_failure_does_not_publish_a_partial_room(self):
         with self.app.app_context(), game_database() as db:
             db.execute("UPDATE words SET definition = NULL, recording_audio = NULL")

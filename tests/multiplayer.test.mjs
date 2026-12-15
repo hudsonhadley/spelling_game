@@ -55,6 +55,7 @@ async function start(t, { screen = "lobby", roomCode = "", initial = state({ sta
   for (const match of html.matchAll(/<[a-z][a-z0-9-]*\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     const element = new Element();
     element.hidden = /\bhidden\b/.test(match[1]);
+    element.leaveGame = /\bdata-leave-game\b/.test(match[1]);
     elements.set(match[2], element);
   }
   elements.get("multiplayer-page").dataset.roomCode = roomCode;
@@ -74,6 +75,7 @@ async function start(t, { screen = "lobby", roomCode = "", initial = state({ sta
     document: {
       getElementById: (id) => elements.get(id),
       querySelector: () => ({ content: "match-csrf" }),
+      querySelectorAll: () => [...elements.values()].filter((element) => element.leaveGame),
       createElement: () => new Element(),
     },
     window: {
@@ -107,7 +109,7 @@ async function start(t, { screen = "lobby", roomCode = "", initial = state({ sta
     elements, calls, location, timers, events,
     setState(value) { nextState = value; },
     async submit(id) { elements.get(id).dispatchEvent(new Event("submit", { cancelable: true })); await settle(); },
-    async click(id) { assert.equal(elements.get(id).disabled, false); elements.get(id).dispatchEvent(new Event("click")); await settle(); },
+    async click(id) { assert.equal(elements.get(id).disabled, false); elements.get(id).dispatchEvent(Object.assign(new Event("click"), { button: 0 })); await settle(); },
     async poll() {
       assert.equal(timers.size, 1);
       const [id, timer] = [...timers.entries()][0];
@@ -135,6 +137,8 @@ test("the host shares an invite in the lobby then opens the game page when a fri
   await game.poll();
   assert.equal(game.location.pathname, "/multiplayer/ABCD/play");
   assert.equal(game.timers.size, 0);
+  game.events.dispatchEvent(new Event("pagehide"));
+  assert.equal(game.calls.some(({ url }) => url.endsWith("/leave")), false);
 });
 
 test("named-list creation sends the selected list instead of a difficulty", async (t) => {
@@ -287,6 +291,8 @@ test("only the host selects a new list and both move to the new game after the g
   await game.poll();
   assert.equal(game.location.pathname, "/multiplayer/WXYZ/play");
   assert.equal(game.timers.size, 0);
+  game.events.dispatchEvent(new Event("pagehide"));
+  assert.equal(game.calls.some(({ url }) => url.endsWith("/leave")), false);
 });
 
 test("the guest can click Play again before the host chooses and wait without another invite", async (t) => {
@@ -430,4 +436,80 @@ test("clipboard fallback selects the shareable invite and pagehide stops polling
   assert.equal(game.timers.size, 0);
   game.events.dispatchEvent(new Event("pageshow"));
   assert.equal(game.timers.size, 1);
+});
+
+for (const screen of ["lobby", "game"]) {
+  test(`the ${screen} returns the guest to the lobby when the host leaves`, async (t) => {
+    const game = await start(t, { screen, roomCode: "ABCD", initial: state({ status: screen === "lobby" ? "waiting" : "playing", isHost: false }) });
+    game.setState(state({ status: "host_left", isHost: false }));
+    await game.poll();
+    assert.equal(game.location.href, "/multiplayer?notice=host-left");
+    assert.equal(game.timers.size, 0);
+    if (screen === "game") {
+      assert.equal(game.elements.get("match-play").hidden, true);
+      assert.equal(game.elements.get("match-results").hidden, true);
+      assert.equal(game.elements.get("match-answer").disabled, true);
+    }
+  });
+
+  test(`closing or refreshing the host's ${screen} sends a request with a reconnection grace period`, async (t) => {
+    const game = await start(t, { screen, roomCode: "ABCD", initial: state({ status: screen === "lobby" ? "waiting" : "playing" }) });
+    game.events.dispatchEvent(new Event("pagehide"));
+    const departure = game.calls.at(-1);
+    assert.equal(departure.url, "/api/multiplayer/ABCD/leave");
+    assert.equal(departure.init.keepalive, true);
+    assert.deepEqual(JSON.parse(departure.init.body), { immediate: false });
+    assert.equal(game.timers.size, 0);
+    game.events.dispatchEvent(new Event("pageshow"));
+    assert.equal(game.timers.size, 1);
+  });
+
+  test(`a guest leaving the ${screen} does not close the host's game`, async (t) => {
+    const game = await start(t, { screen, roomCode: "ABCD", initial: state({ status: screen === "lobby" ? "waiting" : "playing", isHost: false }) });
+    const count = game.calls.length;
+    await game.click("leave-match");
+    assert.equal(game.location.href, "/multiplayer");
+    game.events.dispatchEvent(new Event("pagehide"));
+    assert.equal(game.calls.length, count);
+  });
+
+  test(`the host can explicitly leave the ${screen} without waiting for a timeout`, async (t) => {
+    const game = await start(t, { screen, roomCode: "ABCD", initial: state({ status: screen === "lobby" ? "waiting" : "playing" }) });
+    game.setState(state({ status: "host_left" }));
+    await game.click("leave-match");
+    const departure = game.calls.at(-1);
+    assert.equal(departure.url, "/api/multiplayer/ABCD/leave");
+    assert.deepEqual(JSON.parse(departure.init.body), { immediate: true });
+    assert.equal(game.location.href, "/multiplayer");
+    assert.equal(game.timers.size, 0);
+  });
+}
+
+test("Home and the brand link notify that the host is leaving immediately", async (t) => {
+  const game = await start(t, { screen: "game", roomCode: "ABCD", initial: state() });
+  for (const id of ["multiplayer-home", "multiplayer-brand"]) {
+    await game.click(id);
+    assert.equal(game.calls.at(-1).url, "/api/multiplayer/ABCD/leave");
+    assert.equal(game.calls.at(-1).init.keepalive, true);
+    assert.deepEqual(JSON.parse(game.calls.at(-1).init.body), { immediate: true });
+  }
+  const count = game.calls.length;
+  game.elements.get("multiplayer-home").dispatchEvent(Object.assign(new Event("click"), { button: 0, ctrlKey: true }));
+  assert.equal(game.calls.length, count, "opening Home in another tab should keep this game open");
+});
+
+test("a closed invite returns to the two-player page with the host-left message", async (t) => {
+  const game = await start(t, { roomCode: "ABCD", respond: () => Response.json({ error: "The host left.", reason: "host_left" }, { status: 410 }) });
+  assert.equal(game.location.href, "/multiplayer?notice=host-left");
+  assert.equal(game.timers.size, 0);
+});
+
+test("a rejected answer after the host leaves returns the guest to the lobby", async (t) => {
+  const game = await start(t, { screen: "game", roomCode: "ABCD", respond: (_url, _init, count) => count === 1
+    ? Response.json(state({ isHost: false }))
+    : Response.json({ error: "The host left.", reason: "host_left" }, { status: 410 }) });
+  game.elements.get("match-answer").value = "apple";
+  await game.submit("match-answer-form");
+  assert.equal(game.location.href, "/multiplayer?notice=host-left");
+  assert.equal(game.timers.size, 0);
 });

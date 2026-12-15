@@ -9,11 +9,12 @@
   <link href="{{ url_for('static', filename='css/terminal.css') }}" rel="stylesheet">
 </head>
 <body class="terminal-theme">
-  <header class="site-header py-3"><div class="container d-flex justify-content-between align-items-center gap-3"><a class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Home</a></div></header>
+  <header class="site-header py-3"><div class="container d-flex justify-content-between align-items-center gap-3"><a id="multiplayer-brand" data-leave-game class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a><a id="multiplayer-home" data-leave-game class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Home</a></div></header>
   <main id="multiplayer-page" class="container py-5" data-room-code="{{ room_code }}">
     <div class="row justify-content-center"><div class="col-lg-9 col-xl-8">
       <p class="terminal-label">Link up // challenge a friend</p>
       <h1 class="fw-bold mb-3">Two-player lobby</h1>
+      {% if request.args.get('notice') == 'host-left' %}<p id="host-left-notice" class="alert alert-info" role="status">The host left. You can create or join another game.</p>{% endif %}
       <p class="text-body-secondary mb-4">You both get the same words in the same order. Submit one answer per word, or skip it. Scores and correct spellings stay hidden until both players finish. Missed words do not return.</p>
       <div id="match-error" class="alert alert-danger" role="alert" hidden></div>
       <section id="match-setup" class="row g-4">
@@ -50,11 +51,12 @@
           <p id="copy-status" class="small text-body-secondary mt-2 mb-0" role="status"></p>
           <ul id="match-players" class="list-group list-group-flush mt-3" aria-label="Player progress"></ul>
           <p id="match-status" class="mt-3 mb-0" role="status" aria-live="polite">Connecting to the game...</p>
+          <button id="leave-match" class="btn btn-outline-light mt-3" type="button">Leave game</button>
         </div></div>
       </section>
       <noscript><p class="alert alert-warning mt-4">Enable JavaScript to create, join, and play a two-player game.</p></noscript>
     </div></div>
   </main>
-  <script type="module" src="{{ url_for('static', filename='dist/multiplayer.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='dist/multiplayer.js', v='host-presence-4') }}"></script>
 </body>
 </html>

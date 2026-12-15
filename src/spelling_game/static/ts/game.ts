@@ -63,6 +63,7 @@ const els = {
   feedback: byId<HTMLElement>("feedback"),
   revealButton: byId<HTMLButtonElement>("reveal-word"),
   nextButton: byId<HTMLButtonElement>("next-word"),
+  homeButton: byId<HTMLAnchorElement>("home-after-game"),
   review: byId<HTMLElement>("round-review"),
   reviewMessage: byId<HTMLElement>("review-message"),
   missedWords: byId<HTMLUListElement>("missed-words"),
@@ -83,8 +84,7 @@ const round = new PracticeRound<WordPrompt>(
   missedPractice ? MISSED_WORD_LIMIT : listId !== null ? Number.MAX_SAFE_INTEGER : ROUND_LENGTH,
 );
 let current: WordPrompt | null = null;
-let reviewing = false;
-let resolved = false; // this turn is finished; a missed word still needs a later retry
+let resolved = false; // this word was corrected or revealed; it will not return
 let complete = false; // the round is over
 let busy = false;
 let advanceTimer: number | undefined;
@@ -156,9 +156,7 @@ function clearFeedback(): void {
 }
 
 function updateRoundLabel(): void {
-  els.round.textContent = reviewing
-    ? `${practiceName} - Review word`
-    : `${practiceName} - Word ${round.askedIds.length} of ${round.total}`;
+  els.round.textContent = `${practiceName} - Word ${round.askedIds.length} of ${round.total}`;
   els.score.textContent = String(round.score);
   els.total.textContent = String(round.total);
 }
@@ -193,9 +191,8 @@ async function playWord(): Promise<void> {
   }
 }
 
-function renderPrompt(prompt: WordPrompt, isReview = false): void {
+function renderPrompt(prompt: WordPrompt): void {
   current = prompt;
-  reviewing = isReview;
   resolved = false;
 
   updateRoundLabel();
@@ -270,11 +267,12 @@ function finishRound(): void {
   showFeedback(
     missedPractice
       ? `You finished all ${round.total} words! Words spelled correctly on the first try were removed from your missed-word list.`
-      : `You spelled all ${round.total} words correctly! Every word in this set is now mastered.`,
+      : `You finished ${round.total} ${round.total === 1 ? "word" : "words"}! ${round.score} correct on the first try.`,
     "success",
   );
   els.nextButton.textContent = "Play again";
   els.nextButton.disabled = false;
+  els.homeButton.hidden = false;
   els.playButton.disabled = true;
   els.answer.disabled = true;
   els.checkButton.disabled = true;
@@ -291,7 +289,7 @@ function finishRound(): void {
   els.reviewMessage.textContent = missedWords.length
     ? missedPractice
       ? "These words stay in your recent missed words for next time. Words spelled correctly on the first try were removed."
-      : "You missed or revealed these words, then spelled each one correctly on a later turn."
+      : "These words were saved to your recent missed words for later practice, including any you corrected after a mistake."
     : missedPractice
       ? "You spelled every word correctly on the first try and cleared this missed-word set!"
       : "You spelled every word correctly on the first try!";
@@ -310,11 +308,6 @@ async function loadNextWord(): Promise<void> {
   clearError();
   els.nextButton.disabled = true;
   try {
-    const review = round.takeReview();
-    if (review) {
-      renderPrompt(review, true);
-      return;
-    }
     if (!round.needsNewWord) {
       finishRound();
       return;
@@ -334,10 +327,7 @@ async function loadNextWord(): Promise<void> {
     if (!missedPractice || round.askedIds.length === 0) round.setAvailable(next.available);
     if ("done" in next) {
       round.endNewWords();
-      const remainingReview = round.takeReview();
-      if (remainingReview) {
-        renderPrompt(remainingReview, true);
-      } else if (round.askedIds.length === 0) {
+      if (round.askedIds.length === 0) {
         complete = true;
         updateRoundLabel();
         els.round.textContent = `${practiceName} - No words`;
@@ -383,24 +373,22 @@ async function checkAnswer(event: SubmitEvent): Promise<void> {
     const result = await postJson<AnswerResult>("/api/game/answer", {
       id: current.id,
       answer: typed,
-      ...(missedPractice ? { practice: "missed", had_mistake: reviewing || round.hasPendingReview(current.id) } : {}),
+      ...(missedPractice ? { practice: "missed", had_mistake: round.hasMissed(current.id) } : {}),
     });
     if (result.correct) {
       round.recordAttempt(current, true, result.word);
       showFeedback(
-        round.hasPendingReview(current.id)
-          ? "Correct! This word will still come back later because you missed it on this turn."
+        round.hasMissed(current.id)
+          ? "Correct! This word stays in your missed-word list for later practice."
           : missedPractice
-            ? reviewing
-              ? "Correct! This word stays in your missed-word list for next time because you missed it earlier in this set."
-              : "Correct! This word was removed from your missed-word list."
-            : "Correct! You have mastered this word.",
+            ? "Correct! This word was removed from your missed-word list."
+            : "Correct on your first try!",
         "success",
       );
       finishWord(1200);
     } else {
       round.recordAttempt(current, false);
-      showFeedback("Not quite. Listen again and keep trying, or show the answer. This word will still come back later, even if you get it right now.", "warning");
+      showFeedback("Not quite. Try again or choose Show answer. This word was added to your missed-word list.", "warning");
       els.checkButton.disabled = false;
       els.answer.focus();
       els.answer.select();
@@ -421,8 +409,8 @@ async function revealWord(): Promise<void> {
   clearError();
   try {
     const result = await postJson<{ word: string }>("/api/game/reveal", { id: current.id });
-    round.recordAttempt(current, false, result.word);
-    showFeedback(`The spelling is "${result.word}". It will come back later; spell it correctly to finish the set.`, "info");
+    round.recordReveal(current, result.word);
+    showFeedback(`The spelling is "${result.word}". It was added to your missed-word list.`, "info");
     finishWord(3500);
   } catch (error) {
     showError(errorMessage(error));

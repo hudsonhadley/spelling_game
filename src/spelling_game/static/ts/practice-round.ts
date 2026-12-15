@@ -1,9 +1,9 @@
-// Keep missed words in this set until they are spelled correctly on a later turn.
+// Ask each word once, allowing retries on its current turn without re-queueing it.
 export class PracticeRound<T extends { id: number }> {
   private readonly prompts = new Map<number, T>();
-  private readonly mastered = new Set<number>();
+  private readonly finished = new Set<number>();
+  private readonly firstTryCorrect = new Set<number>();
   private readonly missed = new Map<number, string | null>();
-  private readonly reviews: T[] = [];
   private target: number;
 
   constructor(private readonly maximum: number) {
@@ -19,7 +19,7 @@ export class PracticeRound<T extends { id: number }> {
   }
 
   get score(): number {
-    return this.mastered.size;
+    return this.firstTryCorrect.size;
   }
 
   get needsNewWord(): boolean {
@@ -27,7 +27,7 @@ export class PracticeRound<T extends { id: number }> {
   }
 
   get complete(): boolean {
-    return !this.needsNewWord && this.target > 0 && this.reviews.length === 0 && this.score === this.prompts.size;
+    return !this.needsNewWord && this.target > 0 && this.finished.size === this.prompts.size;
   }
 
   get missedWords(): string[] {
@@ -47,34 +47,28 @@ export class PracticeRound<T extends { id: number }> {
     this.prompts.set(prompt.id, prompt);
   }
 
-  hasPendingReview(id: number): boolean {
-    return this.reviews.some((prompt) => prompt.id === id);
-  }
-
-  takeReview(): T | null {
-    // Save missed words for the end of the set, after all fresh words.
-    if (this.needsNewWord) {
-      return null;
-    }
-    return this.reviews.shift() ?? null;
+  hasMissed(id: number): boolean {
+    return this.missed.has(id);
   }
 
   recordAttempt(prompt: T, correct: boolean, spelling: string | null = null): void {
+    if (this.finished.has(prompt.id)) return;
     this.rememberSpelling(prompt.id, spelling);
-    // More guesses on this turn neither duplicate nor cancel its scheduled review.
-    if (this.hasPendingReview(prompt.id)) {
-      return;
-    }
-
     if (correct) {
-      this.mastered.add(prompt.id);
+      if (!this.hasMissed(prompt.id)) this.firstTryCorrect.add(prompt.id);
+      this.finished.add(prompt.id);
       return;
     }
 
     if (!this.missed.has(prompt.id)) {
       this.missed.set(prompt.id, spelling);
     }
-    this.reviews.push(prompt);
+  }
+
+  recordReveal(prompt: T, spelling: string): void {
+    if (this.finished.has(prompt.id)) return;
+    this.recordAttempt(prompt, false, spelling);
+    this.finished.add(prompt.id);
   }
 
   rememberSpelling(id: number, spelling: string | null): void {

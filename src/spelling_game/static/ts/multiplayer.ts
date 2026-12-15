@@ -1,5 +1,5 @@
 // Create, join and share a room. Both players leave the lobby when play begins.
-import { api, ApiError, byId, playerName } from "./multiplayer-api.js";
+import { api, ApiError, byId, playerName, trackHostPresence } from "./multiplayer-api.js";
 import type { Match } from "./multiplayer-api.js";
 
 const els = {
@@ -21,24 +21,33 @@ const els = {
   copyStatus: byId<HTMLElement>("copy-status"),
   players: byId<HTMLElement>("match-players"),
   status: byId<HTMLElement>("match-status"),
+  leave: byId<HTMLButtonElement>("leave-match"),
 };
 
 let code = "";
 let busy = false;
 let stopped = false;
 let pollTimer: number | undefined;
+let match: Match | null = null;
+const presence = trackHostPresence(() => match);
 
 function showError(error: unknown): void {
-  if (error instanceof ApiError && error.status === 401) stopped = true;
+  if (error instanceof ApiError && [401, 410].includes(error.status)) stopped = true;
   els.error.textContent = error instanceof Error ? error.message : "Something went wrong. Please try again.";
   els.error.hidden = false;
 }
 
 function render(state: Match): void {
+  match = state;
   code = state.code;
+  if (state.status === "host_left") {
+    stopped = true;
+    presence.navigate(state.is_host ? "/multiplayer" : "/multiplayer?notice=host-left");
+    return;
+  }
   if (state.status !== "waiting") {
     stopped = true;
-    window.location.replace(state.game_url);
+    presence.navigate(state.game_url);
     return;
   }
   const enteringRoom = els.room.hidden;
@@ -62,6 +71,7 @@ function updateControls(): void {
   els.joinButton.disabled = busy;
   els.selection.disabled = busy;
   els.code.readOnly = busy;
+  els.leave.disabled = busy;
 }
 
 function schedulePoll(): void {
@@ -113,6 +123,11 @@ els.create.addEventListener("submit", (event) => {
   });
 });
 els.join.addEventListener("submit", (event) => { event.preventDefault(); join(els.code.value); });
+els.leave.addEventListener("click", () => {
+  if (busy) return;
+  if (match?.is_host) void run(() => api(`/api/multiplayer/${code}/leave`, { immediate: true }));
+  else presence.navigate("/multiplayer");
+});
 els.copy.addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(els.invite.value);

@@ -16,14 +16,20 @@ const words = byId<HTMLTextAreaElement>("list-words");
 const button = byId<HTMLButtonElement>("save-list");
 const status = byId<HTMLElement>("list-status");
 const errors = byId<HTMLUListElement>("list-errors");
+const deleteButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-delete-list]")];
 const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? "";
+
+function setBusy(busy: boolean): void {
+  button.disabled = busy;
+  name.readOnly = busy;
+  words.readOnly = busy;
+  for (const deleteButton of deleteButtons) deleteButton.disabled = busy;
+}
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (button.disabled) return;
-  button.disabled = true;
-  name.readOnly = true;
-  words.readOnly = true;
+  setBusy(true);
   status.textContent = "Finding definitions and pronunciations for your words. This may take a moment...";
   errors.replaceChildren();
   errors.hidden = true;
@@ -58,10 +64,45 @@ form.addEventListener("submit", async (event) => {
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "The list could not be saved.";
   } finally {
-    button.disabled = false;
-    name.readOnly = false;
-    words.readOnly = false;
+    setBusy(false);
   }
 });
+
+for (const deleteButton of deleteButtons) {
+  deleteButton.addEventListener("click", async () => {
+    if (button.disabled) return;
+    const url = deleteButton.dataset.deleteList;
+    if (!url || !window.confirm(`Delete "${deleteButton.dataset.listName}"? This cannot be undone.`)) return;
+    setBusy(true);
+    status.textContent = "Deleting word list...";
+    errors.replaceChildren();
+    errors.hidden = true;
+    try {
+      const response = await fetch(url, {
+        method: "DELETE",
+        headers: { Accept: "application/json", "X-CSRFToken": csrfToken },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        const back = window.location.pathname + window.location.search;
+        window.location.href = `/login?next=${encodeURIComponent(back)}`;
+        return;
+      }
+      let result: ListResponse;
+      try {
+        result = await response.json();
+      } catch {
+        throw new Error(`Request failed (${response.status}). The list could not be deleted. Please try again.`);
+      }
+      if (!response.ok) throw new Error(result.error ?? "The list could not be deleted. Please try again.");
+      status.textContent = "Word list deleted.";
+      window.location.href = "/word-lists";
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : "The list could not be deleted. Please try again.";
+    } finally {
+      setBusy(false);
+    }
+  });
+}
 
 export {};

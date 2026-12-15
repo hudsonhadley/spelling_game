@@ -1,5 +1,5 @@
 // The game page contains prompts and results; invites stay on the lobby page.
-import { api, ApiError, byId, playerName } from "./multiplayer-api.js";
+import { api, ApiError, byId, playerName, trackHostPresence } from "./multiplayer-api.js";
 import type { Match, Prompt } from "./multiplayer-api.js";
 
 const els = {
@@ -31,6 +31,7 @@ const els = {
   rematchStart: byId<HTMLButtonElement>("rematch-start"),
   rematchGuest: byId<HTMLButtonElement>("rematch-guest"),
   rematchStatus: byId<HTMLElement>("rematch-status"),
+  leave: byId<HTMLButtonElement>("leave-match"),
 };
 
 const code = els.page.dataset.roomCode ?? "";
@@ -43,9 +44,10 @@ let pollTimer: number | undefined;
 let playbackAttempt = 0;
 let stopped = false;
 let rematchError: string | null = null;
+const presence = trackHostPresence(() => match);
 
 function showError(error: unknown): void {
-  if (error instanceof ApiError && error.status === 401) stopped = true;
+  if (error instanceof ApiError && [401, 410].includes(error.status)) stopped = true;
   els.error.textContent = error instanceof Error ? error.message : "Something went wrong. Please try again.";
   els.error.hidden = false;
 }
@@ -146,9 +148,18 @@ function renderResults(state: Match): void {
 function render(state: Match): void {
   const firstResults = match?.status !== "complete";
   match = state;
+  if (state.status === "host_left") {
+    stopped = true;
+    stopAudio();
+    current = null;
+    els.play.hidden = true;
+    els.results.hidden = true;
+    presence.navigate(state.is_host ? "/multiplayer" : "/multiplayer?notice=host-left");
+    return;
+  }
   if (state.status === "waiting") {
     stopped = true;
-    window.location.replace(`/multiplayer/${state.code}`);
+    presence.navigate(`/multiplayer/${state.code}`);
     return;
   }
   els.set.textContent = `${state.selection_name} · ${state.total} words`;
@@ -191,7 +202,7 @@ function renderRematch(state: Match): void {
   const next = state.rematch;
   if (next?.game_url) {
     stopped = true;
-    window.location.replace(next.game_url);
+    presence.navigate(next.game_url);
     return;
   }
   if (state.is_host ? next?.host_ready : next?.guest_ready) rematchError = null;
@@ -213,6 +224,7 @@ function updateControls(): void {
   els.rematchSelection.disabled = busy || !!match?.rematch?.host_ready;
   els.rematchStart.disabled = busy || !!match?.rematch?.host_ready;
   els.rematchGuest.disabled = busy || !!match?.rematch?.guest_ready;
+  els.leave.disabled = busy;
   els.rematchStart.textContent = busy && match?.status === "complete" ? "Preparing words..." : "Start next round";
   els.rematchGuest.textContent = match?.rematch?.guest_ready ? "Ready for the next round" : "Play again";
 }
@@ -288,6 +300,11 @@ els.form.addEventListener("submit", (event) => {
   if (answer) submit(answer);
 });
 els.skip.addEventListener("click", () => submit(""));
+els.leave.addEventListener("click", () => {
+  if (busy) return;
+  if (match?.is_host) void run(() => api(`/api/multiplayer/${code}/leave`, { immediate: true }));
+  else presence.navigate("/multiplayer");
+});
 els.rematchHost.addEventListener("submit", (event) => {
   event.preventDefault();
   if (busy || match?.status !== "complete" || !match.is_host || match.rematch?.host_ready) return;

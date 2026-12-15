@@ -5,6 +5,7 @@ import re
 import secrets
 import sqlite3
 import string
+from time import time as current_time
 
 from flask import Response, abort, jsonify, redirect, render_template, request, url_for
 
@@ -15,6 +16,39 @@ from spelling_game.routes.api import MAX_ANSWER_LENGTH, _dictionary_failure, _er
 from spelling_game.routes.auth import get_current_user, login_required
 
 ROUND_LENGTH = 8
+HOST_TIMEOUT = 90
+HOST_LEAVE_GRACE = 5
+
+
+def _set_host_presence(db, code, *, last_seen=None, departed_at=None, left=False):
+    # A prepared rematch still belongs to the current results page until the
+    # guest accepts it. Keep its presence in step with that page.
+    db.execute("""
+        UPDATE multiplayer_games SET
+            host_last_seen = COALESCE(?, host_last_seen),
+            host_departed_at = ?, host_left = ?
+        WHERE host_left = 0 AND (code = ? OR code = (
+            SELECT next_code FROM multiplayer_rematches WHERE previous_code = ? AND guest_ready = 0
+        ))
+    """, (last_seen, departed_at, left, code, code))
+
+
+def _host_has_left(db, game):
+    now = current_time()
+    departed = game["host_departed_at"]
+    if (game["host_left"] or now - game["host_last_seen"] >= HOST_TIMEOUT
+            or (departed is not None and now - departed >= HOST_LEAVE_GRACE)):
+        _set_host_presence(db, game["code"], left=True)
+        return True
+    return False
+
+
+def _host_left_response():
+    return jsonify(error="The host left.", reason="host_left"), 410
+
+
+def _host_left_page(is_host=False):
+    return redirect(url_for("core.multiplayer", **({} if is_host else {"notice": "host-left"})))
 
 
 def _normalize_code(code):
@@ -32,6 +66,8 @@ def multiplayer(code=None):
     if normalized is not None:
         with game_database() as db:
             response = _state(db, normalized, get_current_user()["id"])
+        if isinstance(response, Response) and response.get_json()["status"] == "host_left":
+            return _host_left_page(response.get_json()["is_host"])
         if isinstance(response, Response) and response.get_json()["status"] != "waiting":
             return redirect(url_for("core.multiplayer_game", code=normalized))
     return render_template("multiplayer.html", word_lists=get_word_lists(user_id=get_current_user()["id"]),
@@ -48,6 +84,8 @@ def multiplayer_game(code):
         response = _state(db, code, get_current_user()["id"])
     if not isinstance(response, Response):
         abort(response[1])
+    if response.get_json()["status"] == "host_left":
+        return _host_left_page(response.get_json()["is_host"])
     if response.get_json()["status"] == "waiting":
         return redirect(url_for("core.multiplayer", code=code))
     return render_template("multiplayer-game.html", room_code=code,
@@ -68,6 +106,9 @@ def _state(db, code, user_id):
     me = next((player for player in players if player["user_id"] == user_id), None)
     if me is None:
         return _error("Join this game to see it.", 403)
+    host_left = _host_has_left(db, game)
+    if not host_left and me["seat"] == 1:
+        _set_host_presence(db, code, last_seen=current_time())
     total = db.execute("SELECT COUNT(*) FROM multiplayer_words WHERE code = ?", (code,)).fetchone()[0]
     complete = len(players) == 2 and all(player["answered"] == total for player in players)
     result = {
@@ -75,7 +116,7 @@ def _state(db, code, user_id):
         "invite_url": url_for("core.multiplayer", code=code, _external=True),
         "game_url": url_for("core.multiplayer_game", code=code),
         "selection_name": game["selection_name"],
-        "status": "complete" if complete else "playing" if len(players) == 2 else "waiting",
+        "status": "host_left" if host_left else "complete" if complete else "playing" if len(players) == 2 else "waiting",
         "total": total,
         "answered": me["answered"],
         "is_host": me["seat"] == 1,
@@ -84,6 +125,10 @@ def _state(db, code, user_id):
             for player in players
         ],
     }
+    if host_left:
+        response = jsonify(result)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     if complete:
         rematch = db.execute("""
             SELECT r.next_code, r.guest_ready, g.selection_name
@@ -166,7 +211,8 @@ def _prepare_match(data):
 
 
 def _insert_match(db, code, name, prepared, host):
-    db.execute("INSERT INTO multiplayer_games (code, selection_name) VALUES (?, ?)", (code, name))
+    db.execute("INSERT INTO multiplayer_games (code, selection_name, host_last_seen) VALUES (?, ?, ?)",
+               (code, name, current_time()))
     db.execute("INSERT INTO multiplayer_players (code, user_id, name, seat) VALUES (?, ?, ?, 1)",
                (code, host["id"], host["username"]))
     for position, word in enumerate(prepared):
@@ -205,6 +251,8 @@ def _completed_state(db, code, user_id, *, host):
     state = response.get_json()
     if state["is_host"] != host:
         return _error("Only the host can choose the next word list." if host else "The host must choose a word list to start the next round.", 403)
+    if state["status"] == "host_left":
+        return _host_left_response()
     if state["status"] != "complete":
         return _error("Both players must finish this game before playing again.", 409)
     return response
@@ -290,8 +338,11 @@ def join_multiplayer(code):
     with game_database() as db:
         # Serialize joins so two guests cannot claim the second seat.
         db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT code FROM multiplayer_games WHERE code = ?", (code,)).fetchone() is None:
+        game = db.execute("SELECT * FROM multiplayer_games WHERE code = ?", (code,)).fetchone()
+        if game is None:
             return _error("Game not found. Check the four-letter code.", 404)
+        if _host_has_left(db, game):
+            return _host_left_response()
         members = db.execute("SELECT user_id FROM multiplayer_players WHERE code = ?", (code,)).fetchall()
         if not any(member["user_id"] == user["id"] for member in members):
             invited = db.execute("""
@@ -319,6 +370,29 @@ def multiplayer_state(code):
         return _state(db, code, get_current_user()["id"])
 
 
+@api_bp.post("/multiplayer/<code>/leave")
+@api_login_required
+def leave_multiplayer(code):
+    code = _normalize_code(code)
+    if code is None:
+        return _error("Enter a four-letter game code.", 400)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("immediate"), bool):
+        return _error("Expected whether the host is leaving immediately.", 400)
+    with game_database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        response = _state(db, code, get_current_user()["id"])
+        if not isinstance(response, Response):
+            return response
+        if not response.get_json()["is_host"]:
+            return _error("Only the host can close this game.", 403)
+        # Page unload may also be a refresh. Allow a short reconnection window;
+        # an explicit Leave game or navigation link closes the room immediately.
+        _set_host_presence(db, code, departed_at=None if data["immediate"] else current_time(),
+                           left=data["immediate"])
+        return _state(db, code, get_current_user()["id"]) if data["immediate"] else jsonify(left=True)
+
+
 @api_bp.post("/multiplayer/<code>/answer")
 @api_login_required
 def multiplayer_answer(code):
@@ -342,6 +416,8 @@ def multiplayer_answer(code):
         if not isinstance(response, Response):
             return response
         state = response.get_json()
+        if state["status"] == "host_left":
+            return _host_left_response()
         previous = db.execute("SELECT answer FROM multiplayer_answers WHERE code = ? AND user_id = ? AND position = ?",
                               (code, user_id, position)).fetchone()
         if previous is not None:

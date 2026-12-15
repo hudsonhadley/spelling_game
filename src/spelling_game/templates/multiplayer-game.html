@@ -10,7 +10,7 @@
   <link href="{{ url_for('static', filename='css/multiplayer.css') }}" rel="stylesheet">
 </head>
 <body class="terminal-theme">
-  <header class="site-header py-3"><div class="container d-flex justify-content-between align-items-center gap-3"><a class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a><a class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Home</a></div></header>
+  <header class="site-header py-3"><div class="container d-flex justify-content-between align-items-center gap-3"><a id="multiplayer-brand" data-leave-game class="fs-4 fw-bold text-reset text-decoration-none" href="{{ url_for('core.main') }}">Spelling Game</a><a id="multiplayer-home" data-leave-game class="btn btn-outline-light btn-sm" href="{{ url_for('core.main') }}">Home</a></div></header>
   <main id="multiplayer-page" class="container py-5" data-room-code="{{ room_code }}">
     <div class="row justify-content-center"><div class="col-md-9 col-lg-7">
       <p class="terminal-label">Mission // two-player challenge</p>
@@ -19,6 +19,7 @@
       <div id="match-error" class="alert alert-danger" role="alert" hidden></div>
       <ul id="match-players" class="list-group list-group-flush mb-3" aria-label="Player progress"></ul>
       <p id="match-status" class="mb-4" role="status" aria-live="polite">Loading your game...</p>
+      <button id="leave-match" class="btn btn-outline-light mb-3" type="button">Leave game</button>
       <section id="match-play" class="card border-0 shadow-sm rounded-4" aria-labelledby="match-word-title" hidden><div class="card-body p-4 p-md-5">
         <p id="match-progress" class="text-success small fw-bold"></p>
         <h2 id="match-word-title" class="h3">What word do you hear?</h2>
@@ -62,11 +63,11 @@
           <button id="rematch-guest" class="btn btn-success" type="button" hidden>Play again</button>
           <p id="rematch-status" class="small text-body-secondary mt-3 mb-0" role="status" aria-live="polite"></p>
         </section>
-        <a class="btn btn-outline-success mt-3" href="{{ url_for('core.multiplayer') }}">Play with someone else</a>
+        <a id="different-opponent" data-leave-game class="btn btn-outline-success mt-3" href="{{ url_for('core.multiplayer') }}">Play with someone else</a>
       </div></section>
       <noscript><p class="alert alert-warning mt-4">Enable JavaScript to play a two-player game.</p></noscript>
     </div></div>
   </main>
-  <script type="module" src="{{ url_for('static', filename='dist/multiplayer-game.js', v='rematches-3') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='dist/multiplayer-game.js', v='host-presence-4') }}"></script>
 </body>
 </html>
